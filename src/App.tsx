@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Monitor, Palette, RotateCcw, Smartphone } from 'lucide-react';
+import { Globe, Mail, MessageCircle, Monitor, Palette, RotateCcw, Smartphone } from 'lucide-react';
 import type {
   AppStoreState,
+  CategoryItem,
   Language,
+  OfferCoupon,
   Order,
   OrderChannel,
   OrderStage,
@@ -14,10 +16,12 @@ import type {
 } from './types.ts';
 import { COPY } from './i18n.ts';
 import { APP_THEMES, type ThemeId } from './themes.ts';
+import { COMPANY_CONTACT, COMPANY_LOGO_URL } from './data/seedData.ts';
 import { CustomerPortal } from './components/CustomerPortal.tsx';
 import { DistributorPortal } from './components/DistributorPortal.tsx';
 import { SuperAdminPanel, type AdminSection } from './components/SuperAdminPanel.tsx';
 import { MonitorFrame } from './components/MonitorFrame.tsx';
+import { BrandLogo } from './components/BrandLogo.tsx';
 
 export default function App() {
   const [store, setStore] = useState<AppStoreState | null>(null);
@@ -58,7 +62,13 @@ export default function App() {
   const handleRegisterUser = async (payload: {
     name: string;
     businessName?: string;
+    businessType?: string;
     gstNumber?: string;
+    tradeLicenseNo?: string;
+    panNumber?: string;
+    businessDocName?: string;
+    businessDocUrl?: string;
+    distributorDiscountPct?: number;
     phone: string;
     email: string;
     city: string;
@@ -107,12 +117,13 @@ export default function App() {
   const handleVerifyUser = async (
     id: string,
     action: 'approve' | 'reject',
-    rejectionReason?: string
+    rejectionReason?: string,
+    distributorDiscountPct?: number
   ): Promise<void> => {
     const res = await fetch(`/api/users/${id}/verify`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, rejectionReason }),
+      body: JSON.stringify({ action, rejectionReason, distributorDiscountPct }),
     });
     if (res.ok) {
       const updated = (await res.json()) as UserAccount;
@@ -125,7 +136,22 @@ export default function App() {
   const handleUpdateUser = async (
     id: string,
     payload: Partial<
-      Pick<UserAccount, 'name' | 'businessName' | 'gstNumber' | 'phone' | 'email' | 'city' | 'address'>
+      Pick<
+        UserAccount,
+        | 'name'
+        | 'businessName'
+        | 'businessType'
+        | 'gstNumber'
+        | 'tradeLicenseNo'
+        | 'panNumber'
+        | 'businessDocName'
+        | 'businessDocUrl'
+        | 'distributorDiscountPct'
+        | 'phone'
+        | 'email'
+        | 'city'
+        | 'address'
+      >
     >
   ): Promise<UserAccount | null> => {
     const res = await fetch(`/api/users/${id}`, {
@@ -152,6 +178,7 @@ export default function App() {
     pricingTier: 'retail' | 'wholesale';
     items: { productId: string; qty: number }[];
     paymentMethod: Order['paymentMethod'];
+    paymentRef?: string;
     couponCode?: string;
     discountAmount?: number;
   }): Promise<Order | null> => {
@@ -181,6 +208,57 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
+    if (res.ok) await fetchBootstrap();
+  };
+
+  const handleDeleteProduct = async (id: string) => {
+    const res = await fetch(`/api/products/${id}`, { method: 'DELETE' });
+    if (res.ok) await fetchBootstrap();
+  };
+
+  const handleAddCategory = async (payload: Partial<CategoryItem>) => {
+    const res = await fetch('/api/categories', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) await fetchBootstrap();
+  };
+
+  const handleUpdateCategory = async (id: string, payload: Partial<CategoryItem>) => {
+    const res = await fetch(`/api/categories/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) await fetchBootstrap();
+  };
+
+  const handleDeleteCategory = async (id: string) => {
+    const res = await fetch(`/api/categories/${id}`, { method: 'DELETE' });
+    if (res.ok) await fetchBootstrap();
+  };
+
+  const handleAddOffer = async (payload: Partial<OfferCoupon>) => {
+    const res = await fetch('/api/offers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) await fetchBootstrap();
+  };
+
+  const handleUpdateOffer = async (id: string, payload: Partial<OfferCoupon>) => {
+    const res = await fetch(`/api/offers/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) await fetchBootstrap();
+  };
+
+  const handleDeleteOffer = async (id: string) => {
+    const res = await fetch(`/api/offers/${id}`, { method: 'DELETE' });
     if (res.ok) await fetchBootstrap();
   };
 
@@ -223,17 +301,26 @@ export default function App() {
     if (res.ok) await fetchBootstrap();
   };
 
-  const handleUpdateOrderStage = async (orderNumber: number, status: OrderStage) => {
+  const handleUpdateOrderStage = async (
+    orderNumber: number,
+    status: OrderStage,
+    courierPartner?: string,
+    estimatedDelivery?: string
+  ) => {
     const res = await fetch(`/api/orders/${orderNumber}/stage`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, courierPartner, estimatedDelivery }),
     });
     if (res.ok) await fetchBootstrap();
   };
 
-  const handleMarkOrderPaid = async (orderNumber: number) => {
-    const res = await fetch(`/api/orders/${orderNumber}/payment`, { method: 'PATCH' });
+  const handleMarkOrderPaid = async (orderNumber: number, paymentRef?: string) => {
+    const res = await fetch(`/api/orders/${orderNumber}/payment`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paymentRef }),
+    });
     if (res.ok) await fetchBootstrap();
   };
 
@@ -251,19 +338,23 @@ export default function App() {
       {/* Live Selectable App Theme Top Accent Strip */}
       <div className={`h-1.5 w-full ${theme.topStrip} transition-colors no-print`} />
 
-      {/* Strict 3-Zone Top Bar Contract */}
+      {/* Strict 3-Zone Top Bar Contract with Prominent Brand Logo */}
       <header className="bg-white/95 backdrop-blur-md border-b border-zinc-200 sticky top-0 z-40 no-print">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text element Brand Wordmark */}
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-8">
+          {/* Zone 1: Brand Logo + Name */}
           <a
             href="#top"
             onClick={(e) => {
               e.preventDefault();
               setRole('customer');
             }}
-            className="text-lg font-bold tracking-tight text-zinc-900 font-display whitespace-nowrap shrink-0"
+            className="whitespace-nowrap shrink-0 flex items-center"
           >
-            {t.brand}
+            <BrandLogo
+              size="lg"
+              textClassName="text-lg sm:text-xl text-zinc-900"
+              subText="Puja Samagri · Divine Essentials"
+            />
           </a>
 
           {/* Zone 2: 3 Portal Nav Links */}
@@ -455,9 +546,11 @@ export default function App() {
           <>
             {role === 'customer' &&
               (viewMode === 'web' ? (
-                <MonitorFrame url="https://kaverisugandh.in/shop">
+                <MonitorFrame url="https://poojaproductsmfg.in/shop">
                   <CustomerPortal
                     products={store.products}
+                    categories={store.categories || []}
+                    offers={store.offers || []}
                     users={store.users}
                     orders={store.orders}
                     lang={lang}
@@ -476,6 +569,8 @@ export default function App() {
               ) : (
                 <CustomerPortal
                   products={store.products}
+                  categories={store.categories || []}
+                  offers={store.offers || []}
                   users={store.users}
                   orders={store.orders}
                   lang={lang}
@@ -494,9 +589,11 @@ export default function App() {
 
             {role === 'distributor' &&
               (viewMode === 'web' ? (
-                <MonitorFrame url="https://kaverisugandh.in/distributor-portal">
+                <MonitorFrame url="https://poojaproductsmfg.in/distributor-portal">
                   <DistributorPortal
                     products={store.products}
+                    categories={store.categories || []}
+                    offers={store.offers || []}
                     users={store.users}
                     orders={store.orders}
                     lang={lang}
@@ -513,6 +610,8 @@ export default function App() {
               ) : (
                 <DistributorPortal
                   products={store.products}
+                  categories={store.categories || []}
+                  offers={store.offers || []}
                   users={store.users}
                   orders={store.orders}
                   lang={lang}
@@ -528,7 +627,7 @@ export default function App() {
               ))}
 
             {role === 'super_admin' && (
-              <MonitorFrame url="https://admin.kaverisugandh.in/super-admin">
+              <MonitorFrame url="https://admin.poojaproductsmfg.in/super-admin">
                 <SuperAdminPanel
                   key={adminInitialSection}
                   store={store}
@@ -537,6 +636,13 @@ export default function App() {
                   initialSection={adminInitialSection}
                   onAddProduct={handleAddProduct}
                   onUpdateProduct={handleUpdateProduct}
+                  onDeleteProduct={handleDeleteProduct}
+                  onAddCategory={handleAddCategory}
+                  onUpdateCategory={handleUpdateCategory}
+                  onDeleteCategory={handleDeleteCategory}
+                  onAddOffer={handleAddOffer}
+                  onUpdateOffer={handleUpdateOffer}
+                  onDeleteOffer={handleDeleteOffer}
                   onAddRawMaterial={handleAddRawMaterial}
                   onSettleRawMaterial={handleSettleRawMaterial}
                   onPayRawMaterial={handlePayRawMaterial}
@@ -544,6 +650,7 @@ export default function App() {
                   onUpdateOrderStage={handleUpdateOrderStage}
                   onMarkOrderPaid={handleMarkOrderPaid}
                   onRegisterUser={handleRegisterUser}
+                  onUpdateUser={handleUpdateUser}
                   onVerifyUser={handleVerifyUser}
                 />
               </MonitorFrame>
@@ -552,15 +659,74 @@ export default function App() {
         ) : null}
       </div>
 
-      {/* Clean Minimal Footer */}
+      {/* Bottom Footer: Client Brand + Future Fusion Info Tech Company Logo & Details */}
       <footer className="border-t border-zinc-200 bg-white py-6 px-4 sm:px-6 no-print">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-zinc-500">
-          <span>© 2026 Kaveri Sugandh Agarbathi Works · Tamil Nadu</span>
-          <span>
-            {lang === 'ta'
-              ? 'கஸ்டமர் · டிஸ்ட்ரிபியூட்டர் · மேனுபேக்சரர் சூப்பர் அட்மின் தளம்'
-              : 'Customer · Distributor · Manufacturer Super Admin Platform'}
-          </span>
+        <div className="max-w-7xl mx-auto space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4 text-xs text-zinc-500">
+            <div className="flex items-center gap-3">
+              <BrandLogo size="md" textClassName="text-sm sm:text-base text-zinc-800" />
+              <span>· Tamil Nadu</span>
+            </div>
+            <span>
+              {lang === 'ta'
+                ? 'கஸ்டமர் · டிஸ்ட்ரிபியூட்டர் · மேனுபேக்சரர் சூப்பர் அட்மின் தளம்'
+                : 'Customer · Distributor · Manufacturer Super Admin Platform'}
+            </span>
+          </div>
+
+          <div className="pt-4 border-t border-zinc-200 flex flex-col md:flex-row items-start md:items-center justify-between gap-5">
+            <a
+              href={COMPANY_CONTACT.website}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center bg-white rounded-xl border border-zinc-200 px-3.5 py-2 shadow-xs hover:border-blue-300 transition-colors shrink-0"
+            >
+              <img
+                src={COMPANY_LOGO_URL}
+                alt={COMPANY_CONTACT.name}
+                className="h-12 sm:h-14 w-auto object-contain"
+              />
+            </a>
+
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5 text-xs sm:text-sm text-zinc-700">
+              <a
+                href={`mailto:${COMPANY_CONTACT.email}`}
+                className="inline-flex items-center gap-2 hover:text-blue-700 transition-colors font-medium"
+              >
+                <Mail className="w-4 h-4 text-blue-600 shrink-0" />
+                <span>
+                  <span className="text-zinc-500 font-normal">E-Mail: </span>
+                  {COMPANY_CONTACT.email}
+                </span>
+              </a>
+
+              <a
+                href={COMPANY_CONTACT.whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 hover:text-emerald-700 transition-colors font-medium"
+              >
+                <MessageCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  <span className="text-zinc-500 font-normal">WhatsApp: </span>
+                  <span className="font-mono">{COMPANY_CONTACT.whatsappDisplay}</span>
+                </span>
+              </a>
+
+              <a
+                href={COMPANY_CONTACT.website}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 hover:text-blue-700 transition-colors font-medium"
+              >
+                <Globe className="w-4 h-4 text-blue-600 shrink-0" />
+                <span>
+                  <span className="text-zinc-500 font-normal">Website: </span>
+                  {COMPANY_CONTACT.website}
+                </span>
+              </a>
+            </div>
+          </div>
         </div>
       </footer>
     </div>

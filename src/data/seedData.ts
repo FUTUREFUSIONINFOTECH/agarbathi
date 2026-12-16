@@ -1,4 +1,17 @@
-import type { AppStoreState, OrderStage, OrderTimelineEntry } from '../types.ts';
+import type { AppStoreState, CategoryItem, OfferCoupon, OrderStage, OrderTimelineEntry } from '../types.ts';
+
+export const APP_LOGO_URL = '/assets/aistudio/WhatsApp_Image_2026-12-16_at_11.19.23_AM_07081b93.jpeg';
+export const APP_NAME_EN = 'Pooja Products Manufactures';
+export const APP_NAME_TA = 'பூஜா ப்ராடக்ட்ஸ் மேனுபேக்சரர்ஸ்';
+
+export const COMPANY_LOGO_URL = '/assets/aistudio/WhatsApp_Image_2026-12-02_at_10.43.21_AM_07f98a4f.jpeg';
+export const COMPANY_CONTACT = {
+  name: 'Future Fusion Info Tech',
+  email: 'futurefusioninfotech@gmail.com',
+  whatsappDisplay: '95005 53499',
+  whatsappHref: 'https://wa.me/919500553499',
+  website: 'https://futurefusioninfotech.com/',
+};
 
 export const ORDER_STAGES: { stage: OrderStage; labelEn: string; labelTa: string }[] = [
   {
@@ -28,6 +41,100 @@ export const ORDER_STAGES: { stage: OrderStage; labelEn: string; labelTa: string
   },
 ];
 
+export const DEFAULT_CATEGORIES: CategoryItem[] = [
+  {
+    id: 'cat-woody',
+    slug: 'woody',
+    nameEn: 'Sandalwood & Woody',
+    nameTa: 'சந்தனம் & நாகசம்பா',
+    descriptionEn: 'Sacred Mysore sandalwood & halmaddi temple blends',
+    descriptionTa: 'பாரம்பரிய மைசூர் சந்தனம் & சண்பக நறுமணம்',
+    image: '/src/assets/images/product_sandalwood_incense_1796902681412.jpg',
+    active: true,
+  },
+  {
+    id: 'cat-floral',
+    slug: 'floral',
+    nameEn: 'Jasmine & Floral',
+    nameTa: 'மல்லிகை & மலர்',
+    descriptionEn: 'Fresh Madurai mogra & hill lavender aromatics',
+    descriptionTa: 'மதுரை மல்லிகை & நீலகிரி லாவெண்டர் மலர்கள்',
+    image: '/src/assets/images/product_jasmine_incense_1796902681644.jpg',
+    active: true,
+  },
+  {
+    id: 'cat-resin',
+    slug: 'resin',
+    nameEn: 'Sambrani & Dasangam',
+    nameTa: 'சாம்பிராணி & தசாங்கம்',
+    descriptionEn: 'Golden benzoin loban dhoop cups & temple resins',
+    descriptionTa: 'பால் சாம்பிராணி கப் & கோவில் தூபப் பொருட்கள்',
+    image: '/src/assets/images/product_dasangam_sambrani_1796902681941.jpg',
+    active: true,
+  },
+  {
+    id: 'cat-herbal',
+    slug: 'herbal',
+    nameEn: 'Rose & Herbal Pooja',
+    nameTa: 'பன்னீர் ரோஜா & மூலிகை',
+    descriptionEn: 'Sun-dried Damask rose petals, kewda & herbal incense',
+    descriptionTa: 'பன்னீர் ரோஜா, தாழம்பூ & இயற்கை மூலிகை',
+    image: '/src/assets/images/product_rose_floral_1796902682060.jpg',
+    active: true,
+  },
+];
+
+export const DEFAULT_OFFERS: OfferCoupon[] = [
+  {
+    id: 'off-1',
+    code: 'KAVERI10',
+    titleEn: '10% Off Retail Pooja Essentials',
+    titleTa: 'ரீடெய்ல் ஆர்டர்களுக்கு 10% தள்ளுபடி',
+    audience: 'customer',
+    discountType: 'percent',
+    discountValue: 10,
+    minOrderAmount: 0,
+    active: true,
+    expiresAt: '2026-12-31',
+  },
+  {
+    id: 'off-2',
+    code: 'FESTIVE50',
+    titleEn: 'Flat ₹50 Off on Orders ₹250+',
+    titleTa: '₹250க்கு மேல் ₹50 உடனடி தள்ளுபடி',
+    audience: 'customer',
+    discountType: 'flat',
+    discountValue: 50,
+    minOrderAmount: 250,
+    active: true,
+    expiresAt: '2026-12-31',
+  },
+  {
+    id: 'off-3',
+    code: 'DIST10',
+    titleEn: '10% Special Distributor Wholesale Bonus',
+    titleTa: 'டிஸ்ட்ரிபியூட்டர் சிறப்பு 10% ஹோல்சேல் தள்ளுபடி',
+    audience: 'distributor',
+    discountType: 'percent',
+    discountValue: 10,
+    minOrderAmount: 5000,
+    active: true,
+    expiresAt: '2026-12-31',
+  },
+  {
+    id: 'off-4',
+    code: 'BULK1500',
+    titleEn: '₹1,500 Off on Bulk Factory Orders ₹20,000+',
+    titleTa: '₹20,000+ மொத்த ஆர்டருக்கு ₹1,500 தள்ளுபடி',
+    audience: 'distributor',
+    discountType: 'flat',
+    discountValue: 1500,
+    minOrderAmount: 20000,
+    active: true,
+    expiresAt: '2026-12-31',
+  },
+];
+
 export function buildTimeline(currentStage: OrderStage, baseDateIso: string): OrderTimelineEntry[] {
   const currentIdx = ORDER_STAGES.findIndex((s) => s.stage === currentStage);
   const baseTime = new Date(baseDateIso).getTime();
@@ -54,10 +161,13 @@ export function buildTimeline(currentStage: OrderStage, baseDateIso: string): Or
 
 export const INITIAL_STORE_STATE: AppStoreState = {
   nextOrderNumber: 107,
+  categories: DEFAULT_CATEGORIES,
+  offers: DEFAULT_OFFERS,
   products: [
     {
       id: 'prod-1',
       sku: 'KS-SND-100',
+      categoryId: 'cat-woody',
       nameEn: 'Mysore Royal Sandalwood Agarbathi',
       nameTa: 'மைசூர் சந்தன ஊதுபத்தி',
       scentEn: 'Pure Sandalwood & Vetiver',
@@ -76,6 +186,7 @@ export const INITIAL_STORE_STATE: AppStoreState = {
     {
       id: 'prod-2',
       sku: 'KS-JAS-100',
+      categoryId: 'cat-floral',
       nameEn: 'Madurai Mogra Jasmine Agarbathi',
       nameTa: 'மதுரை மல்லிகை ஊதுபத்தி',
       scentEn: 'Fresh Night-Blooming Jasmine',
@@ -94,6 +205,7 @@ export const INITIAL_STORE_STATE: AppStoreState = {
     {
       id: 'prod-3',
       sku: 'KS-SAM-24',
+      categoryId: 'cat-resin',
       nameEn: 'Temple Loban Sambrani Cups',
       nameTa: 'கோவில் தசாங்கம் சாம்பிராணி கப்',
       scentEn: 'Golden Benzoin Resin & Dasangam',
@@ -112,6 +224,7 @@ export const INITIAL_STORE_STATE: AppStoreState = {
     {
       id: 'prod-4',
       sku: 'KS-ROS-100',
+      categoryId: 'cat-herbal',
       nameEn: 'Damask Rose & Kewda Agarbathi',
       nameTa: 'பன்னீர் ரோஜா & தாழம்பூ ஊதுபத்தி',
       scentEn: 'Sun-Dried Rose Petals & Kewda',
@@ -130,6 +243,7 @@ export const INITIAL_STORE_STATE: AppStoreState = {
     {
       id: 'prod-5',
       sku: 'KS-LAV-100',
+      categoryId: 'cat-floral',
       nameEn: 'Nilgiri Lavender & Eucalyptus',
       nameTa: 'நீலகிரி லாவெண்டர் ஊதுபத்தி',
       scentEn: 'Hill Lavender & Pure Charcoal',
@@ -148,6 +262,7 @@ export const INITIAL_STORE_STATE: AppStoreState = {
     {
       id: 'prod-6',
       sku: 'KS-NAG-120',
+      categoryId: 'cat-woody',
       nameEn: 'Heritage Royal Nag Champa',
       nameTa: 'பாரம்பரிய நாகசம்பா ஊதுபத்தி',
       scentEn: 'Champa Flower & Halmaddi Resin',
@@ -195,7 +310,12 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       id: 'dist-1',
       name: 'Muruganandam S',
       businessName: 'Sri Murugan Agencies',
+      businessType: 'Regional Superstockist',
       gstNumber: '33AABCS1429B1Z5',
+      tradeLicenseNo: 'TN-MDU-2024-8812',
+      panNumber: 'AABCS1429B',
+      businessDocName: 'GST_Certificate_SriMurugan.pdf',
+      distributorDiscountPct: 5,
       phone: '+91 98940 11223',
       email: 'orders@srimuruganagencies.in',
       city: 'Madurai',
@@ -210,7 +330,12 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       id: 'dist-2',
       name: 'Senthil Kumar R',
       businessName: 'Kaveri Fragrance Traders',
+      businessType: 'Wholesale Pooja Distributor',
       gstNumber: '33AAKFK7741D1Z2',
+      tradeLicenseNo: 'TN-CBE-2024-4419',
+      panNumber: 'AAKFK7741D',
+      businessDocName: 'Trade_License_KaveriTraders.pdf',
+      distributorDiscountPct: 4,
       phone: '+91 97890 66341',
       email: 'senthil@kaveritraders.in',
       city: 'Coimbatore',
@@ -225,7 +350,12 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       id: 'dist-pending-1',
       name: 'Selvam Natarajan',
       businessName: 'Selvam Wholesale Pooja Traders',
+      businessType: 'Wholesale & Temple Supply',
       gstNumber: '33AAEFS8812K1Z9',
+      tradeLicenseNo: 'TN-TRY-2026-1093',
+      panNumber: 'AAEFS8812K',
+      businessDocName: 'Selvam_GST_Registration.pdf',
+      distributorDiscountPct: 5,
       phone: '+91 98432 71904',
       email: 'selvam.traders@example.in',
       city: 'Trichy',
@@ -237,9 +367,9 @@ export const INITIAL_STORE_STATE: AppStoreState = {
     {
       id: 'admin-1',
       name: 'Sundaramoorthy N',
-      businessName: 'Kaveri Sugandh Agarbathi Works',
+      businessName: 'Pooja Products Manufactures',
       phone: '+91 94431 77001',
-      email: 'admin@kaverisugandh.in',
+      email: 'admin@poojaproductsmfg.in',
       city: 'Tamil Nadu',
       address: 'Plot 12, SIDCO Industrial Estate, Tamil Nadu',
       role: 'super_admin',
@@ -257,7 +387,7 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       buyerName: 'Karthik Subramanian',
       buyerPhone: '+91 98421 44120',
       deliveryAddress: '14 West Masi Street, Madurai 625001',
-      sellerName: 'Kaveri Sugandh Manufacturer',
+      sellerName: 'Pooja Products Manufactures',
       pricingTier: 'retail',
       items: [
         {
@@ -283,8 +413,13 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       ],
       totalAmount: 770,
       totalCost: 276,
+      trackingCode: 'KS-TRK-100',
+      courierPartner: 'ST Courier Express',
+      estimatedDelivery: 'Delivered',
       paymentMethod: 'UPI',
       paymentStatus: 'Paid',
+      paymentRef: 'UPI-4339012881',
+      paymentVerifiedAt: '2026-12-02T09:05:00Z',
       status: 'home_delivered',
       timeline: buildTimeline('home_delivered', '2026-12-02T09:00:00Z'),
       createdAt: '2026-12-02T09:00:00Z',
@@ -298,7 +433,7 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       buyerName: 'Sri Murugan Agencies (Madurai)',
       buyerPhone: '+91 98940 11223',
       deliveryAddress: '88 East Avani Moola Street, Madurai 625001',
-      sellerName: 'Kaveri Sugandh Manufacturer',
+      sellerName: 'Pooja Products Manufactures',
       pricingTier: 'wholesale',
       items: [
         {
@@ -324,8 +459,13 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       ],
       totalAmount: 16160,
       totalCost: 8640,
+      trackingCode: 'KS-TRK-101',
+      courierPartner: 'Kaveri Cargo Logistics',
+      estimatedDelivery: 'Delivered',
       paymentMethod: 'Bank Transfer',
       paymentStatus: 'Paid',
+      paymentRef: 'NEFT-HDFC889210',
+      paymentVerifiedAt: '2026-12-04T11:00:00Z',
       status: 'home_delivered',
       timeline: buildTimeline('home_delivered', '2026-12-04T10:30:00Z'),
       createdAt: '2026-12-04T10:30:00Z',
@@ -339,7 +479,7 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       buyerName: 'Priya Venkatesh',
       buyerPhone: '+91 94440 88219',
       deliveryAddress: '28 Kapaleeshwarar Sannadhi, Mylapore, Chennai 600004',
-      sellerName: 'Kaveri Sugandh Manufacturer',
+      sellerName: 'Pooja Products Manufactures',
       pricingTier: 'retail',
       items: [
         {
@@ -365,8 +505,13 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       ],
       totalAmount: 870,
       totalCost: 300,
+      trackingCode: 'KS-TRK-102',
+      courierPartner: 'Professional Couriers',
+      estimatedDelivery: '2026-12-16',
       paymentMethod: 'UPI',
       paymentStatus: 'Paid',
+      paymentRef: 'UPI-9921034772',
+      paymentVerifiedAt: '2026-12-08T14:10:00Z',
       status: 'out_for_delivery',
       timeline: buildTimeline('out_for_delivery', '2026-12-08T14:00:00Z'),
       createdAt: '2026-12-08T14:00:00Z',
@@ -380,7 +525,7 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       buyerName: 'Kaveri Fragrance Traders (Coimbatore)',
       buyerPhone: '+91 97890 66341',
       deliveryAddress: '42 Oppanakara Street, Town Hall, Coimbatore 641001',
-      sellerName: 'Kaveri Sugandh Manufacturer',
+      sellerName: 'Pooja Products Manufactures',
       pricingTier: 'wholesale',
       items: [
         {
@@ -406,8 +551,13 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       ],
       totalAmount: 24090,
       totalCost: 13620,
+      trackingCode: 'KS-TRK-103',
+      courierPartner: 'Kaveri Cargo Logistics',
+      estimatedDelivery: '2026-12-17',
       paymentMethod: 'Bank Transfer',
       paymentStatus: 'Paid',
+      paymentRef: 'RTGS-ICIC774129',
+      paymentVerifiedAt: '2026-12-09T10:00:00Z',
       status: 'packed',
       timeline: buildTimeline('packed', '2026-12-09T09:45:00Z'),
       createdAt: '2026-12-09T09:45:00Z',
@@ -421,7 +571,7 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       buyerName: 'Anandhi Krishnan',
       buyerPhone: '+91 99441 22310',
       deliveryAddress: '7B Srirangam Ammamandapam Rd, Trichy 620006',
-      sellerName: 'Kaveri Sugandh Manufacturer',
+      sellerName: 'Pooja Products Manufactures',
       pricingTier: 'retail',
       items: [
         {
@@ -437,6 +587,9 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       ],
       totalAmount: 720,
       totalCost: 252,
+      trackingCode: 'KS-TRK-104',
+      courierPartner: 'ST Courier Express',
+      estimatedDelivery: '2026-12-18',
       paymentMethod: 'Cash on Delivery',
       paymentStatus: 'Pending',
       status: 'manufacturing_qc',
@@ -468,8 +621,12 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       ],
       totalAmount: 1200,
       totalCost: 780,
+      trackingCode: 'KS-TRK-105',
+      courierPartner: 'Agency Local Van',
+      estimatedDelivery: 'Delivered',
       paymentMethod: 'UPI',
       paymentStatus: 'Paid',
+      paymentRef: 'UPI-661209114',
       status: 'home_delivered',
       timeline: buildTimeline('home_delivered', '2026-12-09T11:20:00Z'),
       createdAt: '2026-12-09T11:20:00Z',
@@ -499,6 +656,9 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       ],
       totalAmount: 3400,
       totalCost: 3100,
+      trackingCode: 'KS-TRK-106',
+      courierPartner: 'Madurai Tempo Cargo',
+      estimatedDelivery: '2026-12-17',
       paymentMethod: 'Credit 15 Days',
       paymentStatus: 'Pending',
       status: 'out_for_delivery',

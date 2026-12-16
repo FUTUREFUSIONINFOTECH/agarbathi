@@ -34,9 +34,17 @@ export const COPY: Record<
     sellToDistributor: string;
     adminOverview: string;
     adminProducts: string;
+    adminCategories: string;
+    adminPricing: string;
     adminRawMaterials: string;
     adminProduction: string;
+    adminInventory: string;
     adminOrders: string;
+    adminDelivery: string;
+    adminPayments: string;
+    adminOffers: string;
+    adminCustomers: string;
+    adminDistributors: string;
     adminPartners: string;
     adminReports: string;
     trackOrder: string;
@@ -44,6 +52,7 @@ export const COPY: Record<
     reorder: string;
     distInventoryTab: string;
     distOrdersTab: string;
+    distPaymentsTab: string;
     purchaseReportTitle: string;
     salesReportTitle: string;
     distributorSalesLabel: string;
@@ -57,14 +66,14 @@ export const COPY: Record<
   }
 > = {
   ta: {
-    brand: 'காவேரி சுகந்த்',
+    brand: 'Pooja Products Manufactures',
     customerPortal: 'கஸ்டமர் போர்டல்',
     distributorPortal: 'டிஸ்ட்ரிபியூட்டர் போர்டல்',
     adminPortal: 'சூப்பர் அட்மின் & மேனுபேக்சரர்',
     webView: 'வெப்சைட் (மானிட்டர்)',
     mobileAppView: 'மொபைல் ஆப்',
     appThemeLabel: 'ஆப் தீம்:',
-    heroTitle: 'பாரம்பரிய நறுமண அகர்பத்தி தயாரிப்பு & விநியோகம்',
+    heroTitle: 'பாரம்பரிய நறுமண பூஜை பொருட்கள் தயாரிப்பு & விநியோகம்',
     heroSubtitle:
       'சந்தனம், மல்லிகை, தசாங்கம் மற்றும் பன்னீர் ரோஜா ஊதுபத்திகளை நேரடியாக ஆன்லைனில் வாங்கவும். ஆர்டர் #100 முதல் ஹோம் டெலிவரி வரை உடனுக்குடன் பெறலாம்.',
     shopNow: 'பொருட்களை வாங்க',
@@ -87,18 +96,27 @@ export const COPY: Record<
     distRevenueBrought: 'டிஸ்ட்ரிபியூட்டர் கொண்டு வந்த மொத்த வருமானம்',
     sellToCustomer: 'கஸ்டமருக்கு ரீடெய்ல் விற்பனை',
     sellToDistributor: 'டிஸ்ட்ரிபியூட்டருக்கு ஹோல்சேல் விற்பனை',
-    adminOverview: 'மேலோட்டம் & டேலி',
-    adminProducts: 'தயாரிப்பு பட்டியல்',
+    adminOverview: 'டாஷ்போர்டு & ரிப்போர்ட்',
+    adminProducts: 'தயாரிப்புகள் (Products)',
+    adminCategories: 'வகைகள் (Categories)',
+    adminPricing: 'விலை நிர்வாகம் (Pricing)',
     adminRawMaterials: 'ரா மெட்டீரியல்ஸ் டேலி',
     adminProduction: 'தயாரிப்பு பேட்ச்',
-    adminOrders: 'ஆர்டர் #100+ டெலிவரி',
+    adminInventory: 'கையிருப்பு (Inventory)',
+    adminOrders: 'அனைத்து ஆர்டர்கள்',
+    adminDelivery: 'டெலிவரி & டிராக்கிங்',
+    adminPayments: 'பேமெண்ட் சரிபார்ப்பு',
+    adminOffers: 'சலுகைகள் & கூப்பன்',
+    adminCustomers: 'கஸ்டமர்கள் (Customers)',
+    adminDistributors: 'டிஸ்ட்ரிபியூட்டர்கள்',
     adminPartners: 'கஸ்டமர் & டிஸ்ட்ரிபியூட்டர்',
-    adminReports: 'பர்சேஸ் & சேல்ஸ் ரிப்போர்ட்',
+    adminReports: 'சேல்ஸ் & பர்சேஸ் ரிப்போர்ட்',
     trackOrder: 'ஆர்டர் டிராக் செய்',
     enterOrderNumber: 'ஆர்டர் எண் (உம்: 102)',
     reorder: 'மீண்டும் ஆர்டர் செய்',
     distInventoryTab: 'கையிருப்பு & கடன்',
-    distOrdersTab: 'ஃபேக்டரி ஆர்டர்கள்',
+    distOrdersTab: 'ஆர்டர் & டிராக்கிங்',
+    distPaymentsTab: 'பேமெண்ட் & ரசீது',
     purchaseReportTitle: 'மேனுபேக்சரர் ரா மெட்டீரியல்ஸ் பர்சேஸ் ரிப்போர்ட்',
     salesReportTitle: 'மேனுபேக்சரர் சேல்ஸ் ரிப்போர்ட் (டிஸ்ட்ரிபியூட்டர் vs கஸ்டமர்)',
     distributorSalesLabel: 'டிஸ்ட்ரிபியூட்டர் விற்பனை (ஹோல்சேல்)',
@@ -111,14 +129,14 @@ export const COPY: Record<
     registrationSubmitted: 'பதிவு கோரிக்கை சூப்பர் அட்மினுக்கு அனுப்பப்பட்டது',
   },
   en: {
-    brand: 'Kaveri Sugandh',
+    brand: 'Pooja Products Manufactures',
     customerPortal: 'Customer Portal',
     distributorPortal: 'Distributor Portal',
     adminPortal: 'Super Admin & Manufacturer',
     webView: 'Website (Monitor)',
     mobileAppView: 'Mobile App',
     appThemeLabel: 'App Theme:',
-    heroTitle: 'Heritage Agarbathi Manufacturing & Direct Distribution',
+    heroTitle: 'Heritage Pooja Products Manufacturing & Direct Distribution',
     heroSubtitle:
       'Pure sandalwood, Madurai jasmine, temple sambrani, and traditional floral incense crafted at our manufacturing unit. Shop online with live delivery updates.',
     shopNow: 'Shop Collection',
@@ -141,18 +159,27 @@ export const COPY: Record<
     distRevenueBrought: 'Total Revenue Brought by Distributor',
     sellToCustomer: 'Sell to Customer (Retail Price)',
     sellToDistributor: 'Sell to Sub-Distributor (Wholesale Price)',
-    adminOverview: 'Tally Overview',
-    adminProducts: 'Product Catalog',
-    adminRawMaterials: 'Raw Materials Tally',
+    adminOverview: 'Dashboard & Tally',
+    adminProducts: 'Products',
+    adminCategories: 'Categories',
+    adminPricing: 'Pricing',
+    adminRawMaterials: 'Raw Materials',
     adminProduction: 'Production Batches',
-    adminOrders: 'Order #100+ Pipeline',
-    adminPartners: 'Customers & Partners',
-    adminReports: 'Purchase & Sales Reports',
+    adminInventory: 'Inventory',
+    adminOrders: 'Orders',
+    adminDelivery: 'Delivery & Tracking',
+    adminPayments: 'Payments',
+    adminOffers: 'Offers & Coupons',
+    adminCustomers: 'Customers',
+    adminDistributors: 'Distributors',
+    adminPartners: 'Partners & Customers',
+    adminReports: 'Reports',
     trackOrder: 'Track Order',
     enterOrderNumber: 'Order # (e.g. 102)',
     reorder: 'Reorder Items',
     distInventoryTab: 'Stock & Credit',
-    distOrdersTab: 'Factory Orders',
+    distOrdersTab: 'Orders & Tracking',
+    distPaymentsTab: 'Payments & Invoices',
     purchaseReportTitle: 'Manufacturer Raw Material Purchase Report',
     salesReportTitle: 'Manufacturer Sales Report (Distributor vs Customer)',
     distributorSalesLabel: 'Distributor Sales (Wholesale)',

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
+  Bell,
   CheckCircle2,
-  ChevronRight,
   CreditCard,
   Grid,
   Heart,
@@ -10,25 +10,37 @@ import {
   MapPin,
   Minus,
   Package,
+  Pencil,
   Plus,
   Printer,
   RotateCcw,
   Search,
   ShoppingBag,
-  Tag,
   Trash2,
   Truck,
   User,
   Wallet,
   X,
 } from 'lucide-react';
-import type { Language, Order, Product, UserAccount, ViewMode } from '../types.ts';
+import type {
+  CategoryItem,
+  Language,
+  OfferCoupon,
+  Order,
+  Product,
+  UserAccount,
+  ViewMode,
+} from '../types.ts';
 import type { AppTheme } from '../themes.ts';
 import { COPY } from '../i18n.ts';
+import { APP_NAME_EN } from '../data/seedData.ts';
 import { ProductVisual } from './ProductVisual.tsx';
+import { BrandLogo } from './BrandLogo.tsx';
 
 interface CustomerPortalProps {
   products: Product[];
+  categories: CategoryItem[];
+  offers: OfferCoupon[];
   users: UserAccount[];
   orders: Order[];
   lang: Language;
@@ -75,16 +87,28 @@ interface CustomerPortalProps {
   setCart: React.Dispatch<React.SetStateAction<Record<string, number>>>;
 }
 
-type ScentCategory = 'all' | 'woody' | 'floral' | 'resin' | 'wishlist';
 type SortBy = 'featured' | 'price_asc' | 'price_desc';
 type StorePage = 'home' | 'categories' | 'orders' | 'profile';
 type MobileTab = 'home' | 'categories' | 'orders' | 'cart' | 'profile';
 
-function classifyScent(product: Product): 'woody' | 'floral' | 'resin' {
+function inferCategorySlug(product: Product): string {
   const txt = `${product.nameEn} ${product.scentEn}`.toLowerCase();
   if (txt.includes('sandal') || txt.includes('nag champa')) return 'woody';
   if (txt.includes('sambrani') || txt.includes('loban')) return 'resin';
+  if (txt.includes('rose') || txt.includes('kewda') || txt.includes('herbal') || txt.includes('vettiver')) {
+    return 'herbal';
+  }
   return 'floral';
+}
+
+function matchesProductCategory(product: Product, selectedCatId: string, categories: CategoryItem[]): boolean {
+  if (selectedCatId === 'all') return true;
+  if (product.categoryId) {
+    return product.categoryId === selectedCatId;
+  }
+  const cat = categories.find((c) => c.id === selectedCatId);
+  if (!cat) return false;
+  return inferCategorySlug(product) === cat.slug;
 }
 
 const STAGE_LABELS: Record<Order['status'], { ta: string; en: string; pct: number }> = {
@@ -95,20 +119,40 @@ const STAGE_LABELS: Record<Order['status'], { ta: string; en: string; pct: numbe
   home_delivered: { ta: 'வீட்டிற்கு டெலிவரி செய்யப்பட்டது', en: 'Home Delivered', pct: 100 },
 };
 
-function computeCouponDiscount(code: string, subtotal: number): { valid: boolean; amount: number; label: string } {
+function computeOfferDiscount(
+  code: string,
+  subtotal: number,
+  customerOffers: OfferCoupon[]
+): { valid: boolean; amount: number; label: string; reason?: string } {
   const normalized = code.trim().toUpperCase();
   if (!normalized) return { valid: false, amount: 0, label: '' };
-  if (normalized === 'KAVERI10') {
-    return { valid: true, amount: Math.round(subtotal * 0.1), label: '10% OFF (KAVERI10)' };
+  const offer = customerOffers.find((o) => o.code.toUpperCase() === normalized);
+  if (!offer) {
+    return { valid: false, amount: 0, label: '', reason: 'Invalid coupon code' };
   }
-  if (normalized === 'FESTIVE50' && subtotal >= 250) {
-    return { valid: true, amount: 50, label: '₹50 OFF (FESTIVE50)' };
+  if (subtotal < offer.minOrderAmount) {
+    return {
+      valid: false,
+      amount: 0,
+      label: '',
+      reason: `Minimum order ₹${offer.minOrderAmount} required for ${offer.code}`,
+    };
   }
-  return { valid: false, amount: 0, label: '' };
+  const amount =
+    offer.discountType === 'percent'
+      ? Math.round((subtotal * offer.discountValue) / 100)
+      : Math.min(subtotal, offer.discountValue);
+  const label =
+    offer.discountType === 'percent'
+      ? `${offer.discountValue}% OFF (${offer.code})`
+      : `₹${offer.discountValue} OFF (${offer.code})`;
+  return { valid: true, amount, label };
 }
 
 export function CustomerPortal({
   products,
+  categories,
+  offers,
   users,
   orders,
   lang,
@@ -133,10 +177,14 @@ export function CustomerPortal({
   const [storePage, setStorePage] = useState<StorePage>('home');
   const [mobileTab, setMobileTab] = useState<MobileTab>('home');
   const [searchQuery, setSearchQuery] = useState('');
-  const [category, setCategory] = useState<ScentCategory>('all');
+  const [category, setCategory] = useState<string>('all');
+  const [wishlistOnly, setWishlistOnly] = useState(false);
   const [sortBy, setSortBy] = useState<SortBy>('featured');
   const [wishlist, setWishlist] = useState<Record<string, boolean>>({});
   const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
+  const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [readNotifIds, setReadNotifIds] = useState<Record<string, boolean>>({});
 
   // Order Tracking Logic State
   const [trackInput, setTrackInput] = useState('');
@@ -146,14 +194,14 @@ export function CustomerPortal({
   // Coupon & Checkout State
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState('');
-  const [couponError, setCouponError] = useState(false);
+  const [couponErrorMsg, setCouponErrorMsg] = useState<string | null>(null);
 
   // Editable Profile State
   const [editingProfile, setEditingProfile] = useState(false);
   const [profileDraft, setProfileDraft] = useState({ name: '', phone: '', city: '', address: '' });
   const [profileSavedMsg, setProfileSavedMsg] = useState(false);
 
-  // Auth Modal (Sign In / Sign Up with Super Admin Verification)
+  // Auth Modal
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [signUpForm, setSignUpForm] = useState({
@@ -179,6 +227,55 @@ export function CustomerPortal({
   const [lastOrderBanner, setLastOrderBanner] = useState<number | null>(null);
 
   const activeProducts = products.filter((p) => p.active);
+  const activeCategories = categories.filter((c) => c.active);
+  const customerOffers = useMemo(
+    () => offers.filter((o) => o.active && (o.audience === 'customer' || o.audience === 'all')),
+    [offers]
+  );
+
+  const categoryGridItems = useMemo(() => {
+    const dynamicCards = activeCategories.map((cat) => {
+      const count = activeProducts.filter((p) => matchesProductCategory(p, cat.id, activeCategories)).length;
+      return {
+        id: cat.id,
+        titleTa: cat.nameTa,
+        titleEn: cat.nameEn,
+        subTa: cat.descriptionTa || `${count} வகைகள்`,
+        subEn: cat.descriptionEn || `${count} blends`,
+        image: cat.image,
+        count,
+      };
+    });
+    return [
+      {
+        id: 'all',
+        titleTa: 'அனைத்து ஊதுபத்திகள்',
+        titleEn: 'All Fragrances',
+        subTa: 'முழு நறுமணத் தொகுப்பு',
+        subEn: 'Complete pooja collection',
+        image: '/src/assets/images/hero_agarbathi_craft_1796902681151.jpg',
+        count: activeProducts.length,
+      },
+      ...dynamicCards,
+    ];
+  }, [activeCategories, activeProducts]);
+
+  const homeProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = activeProducts.filter((p) => {
+      const matchesWish = !wishlistOnly || !!wishlist[p.id];
+      const matchesQ =
+        !q ||
+        p.nameEn.toLowerCase().includes(q) ||
+        p.nameTa.toLowerCase().includes(q) ||
+        p.scentEn.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q);
+      return matchesWish && matchesQ;
+    });
+    if (sortBy === 'price_asc') return [...list].sort((a, b) => a.retailPrice - b.retailPrice);
+    if (sortBy === 'price_desc') return [...list].sort((a, b) => b.retailPrice - a.retailPrice);
+    return list;
+  }, [activeProducts, searchQuery, sortBy, wishlist, wishlistOnly]);
 
   const filteredProducts = useMemo(() => {
     const list = activeProducts.filter((p) => {
@@ -187,19 +284,20 @@ export function CustomerPortal({
           ? true
           : category === 'wishlist'
             ? !!wishlist[p.id]
-            : classifyScent(p) === category;
+            : matchesProductCategory(p, category, activeCategories);
       const q = searchQuery.trim().toLowerCase();
       const matchesQ =
         !q ||
         p.nameEn.toLowerCase().includes(q) ||
         p.nameTa.toLowerCase().includes(q) ||
-        p.scentEn.toLowerCase().includes(q);
+        p.scentEn.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q);
       return matchesCat && matchesQ;
     });
     if (sortBy === 'price_asc') return [...list].sort((a, b) => a.retailPrice - b.retailPrice);
     if (sortBy === 'price_desc') return [...list].sort((a, b) => b.retailPrice - a.retailPrice);
     return list;
-  }, [activeProducts, category, searchQuery, sortBy, wishlist]);
+  }, [activeProducts, activeCategories, category, searchQuery, sortBy, wishlist]);
 
   const cartItems = Object.entries(cart)
     .map(([productId, qty]) => {
@@ -210,7 +308,7 @@ export function CustomerPortal({
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
   const cartSubtotal = cartItems.reduce((s, i) => s + i.lineTotal, 0);
-  const couponInfo = computeCouponDiscount(appliedCoupon, cartSubtotal);
+  const couponInfo = computeOfferDiscount(appliedCoupon, cartSubtotal, customerOffers);
   const cartTotal = Math.max(0, cartSubtotal - couponInfo.amount);
   const cartCount = cartItems.reduce((s, i) => s + i.qty, 0);
 
@@ -220,7 +318,46 @@ export function CustomerPortal({
       (o.buyerId === activeCustomerId || o.buyerName === activeCustomer?.name)
   );
 
-  // Tracked Order Lookup (supports tracking any order #100+ across customer orders or store orders)
+  const customerNotifications = useMemo(() => {
+    const items: {
+      id: string;
+      kind: 'order' | 'offer';
+      title: string;
+      subtitle: string;
+      orderNumber?: number;
+      couponCode?: string;
+    }[] = [];
+
+    customerOrders.slice(0, 4).forEach((ord) => {
+      const st = STAGE_LABELS[ord.status];
+      items.push({
+        id: `ord-${ord.id}-${ord.status}`,
+        kind: 'order',
+        title: `Order #${ord.orderNumber} · ${lang === 'ta' ? st.ta : st.en}`,
+        subtitle: `${ord.courierPartner || 'Pooja Express'} · ₹${ord.totalAmount.toLocaleString('en-IN')}`,
+        orderNumber: ord.orderNumber,
+      });
+    });
+
+    customerOffers.slice(0, 3).forEach((off) => {
+      items.push({
+        id: `off-${off.id}`,
+        kind: 'offer',
+        title: `${off.code} · ${
+          off.discountType === 'percent' ? `${off.discountValue}% OFF` : `₹${off.discountValue} OFF`
+        }`,
+        subtitle:
+          (lang === 'ta' ? off.titleTa : off.titleEn) +
+          (off.minOrderAmount > 0 ? ` (Min ₹${off.minOrderAmount})` : ''),
+        couponCode: off.code,
+      });
+    });
+
+    return items;
+  }, [customerOrders, customerOffers, lang]);
+
+  const unreadNotifCount = customerNotifications.filter((n) => !readNotifIds[n.id]).length;
+
   const trackedOrder = useMemo(() => {
     const targetNo = trackedOrderNumber ?? customerOrders[0]?.orderNumber ?? null;
     if (targetNo === null) return null;
@@ -240,13 +377,15 @@ export function CustomerPortal({
     }
   };
 
-  const handleApplyCoupon = () => {
-    const res = computeCouponDiscount(couponInput, cartSubtotal);
+  const handleApplyCoupon = (codeOverride?: string) => {
+    const code = (codeOverride ?? couponInput).trim().toUpperCase();
+    setCouponInput(code);
+    const res = computeOfferDiscount(code, cartSubtotal, customerOffers);
     if (res.valid) {
-      setAppliedCoupon(couponInput.trim().toUpperCase());
-      setCouponError(false);
+      setAppliedCoupon(code);
+      setCouponErrorMsg(null);
     } else {
-      setCouponError(true);
+      setCouponErrorMsg(res.reason || 'Invalid coupon code');
     }
   };
 
@@ -366,7 +505,7 @@ export function CustomerPortal({
       buyerName: activeCustomer.name,
       buyerPhone: activeCustomer.phone,
       deliveryAddress: activeCustomer.address,
-      sellerName: 'Kaveri Sugandh Manufacturer',
+      sellerName: APP_NAME_EN,
       pricingTier: 'retail',
       items: cartItems.map((i) => ({ productId: i.product.id, qty: i.qty })),
       paymentMethod: paymentMethod === 'Cash on Delivery' ? 'Cash on Delivery' : 'UPI',
@@ -378,6 +517,7 @@ export function CustomerPortal({
       setCart({});
       setAppliedCoupon('');
       setCouponInput('');
+      setCouponErrorMsg(null);
       setCartOpen(false);
       setLastOrderBanner(created.orderNumber);
       setTrackedOrderNumber(created.orderNumber);
@@ -391,71 +531,227 @@ export function CustomerPortal({
 
   const wishlistCount = Object.values(wishlist).filter(Boolean).length;
 
-  const categoryCards: { id: ScentCategory; titleTa: string; titleEn: string; subTa: string; subEn: string }[] = [
-    {
-      id: 'all',
-      titleTa: 'அனைத்து ஊதுபத்திகள்',
-      titleEn: 'All Fragrances',
-      subTa: `${activeProducts.length} வகைகள்`,
-      subEn: `${activeProducts.length} blends`,
-    },
-    {
-      id: 'woody',
-      titleTa: 'சந்தனம் & நாகசம்பா',
-      titleEn: 'Sandalwood & Woody',
-      subTa: 'பாரம்பரிய நறுமணம்',
-      subEn: 'Classic sacred wood',
-    },
-    {
-      id: 'floral',
-      titleTa: 'மல்லிகை & ரோஜா மலர்',
-      titleEn: 'Jasmine & Floral',
-      subTa: 'புதிய மலர் மணம்',
-      subEn: 'Fresh blossom notes',
-    },
-    {
-      id: 'resin',
-      titleTa: 'சாம்பிராணி & தசாங்கம்',
-      titleEn: 'Sambrani & Resin',
-      subTa: 'கோவில் தூபம்',
-      subEn: 'Temple dhoop cups',
-    },
-  ];
+  const activeCategoryObj = categoryGridItems.find((c) => c.id === category);
+
+  const sharedModals = (
+    <>
+      {/* Quick View Product Modal */}
+      {quickViewProduct && (
+        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-zinc-200 rounded-2xl max-w-xl w-full overflow-hidden grid grid-cols-1 sm:grid-cols-2 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="aspect-square bg-[#EFECE6]">
+              <ProductVisual image={quickViewProduct.image} alt={quickViewProduct.nameEn} className="w-full h-full" />
+            </div>
+            <div className="p-6 flex flex-col justify-between gap-4">
+              <div className="space-y-2">
+                <div className="flex justify-between items-start gap-2">
+                  <span className="text-xs font-mono text-zinc-500">{quickViewProduct.sku} · 4.9 ★</span>
+                  <button
+                    type="button"
+                    onClick={() => setQuickViewProduct(null)}
+                    className="p-1 text-zinc-400 hover:text-zinc-900 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <h3 className="text-lg font-bold text-zinc-900 font-display">
+                  {lang === 'ta' ? quickViewProduct.nameTa : quickViewProduct.nameEn}
+                </h3>
+                <p className="text-xs text-zinc-600">
+                  {lang === 'ta' ? quickViewProduct.scentTa : quickViewProduct.scentEn}
+                </p>
+                <p className="text-xs text-zinc-500 pt-2">
+                  {quickViewProduct.packWeight} · {quickViewProduct.sticksCount} sticks · {quickViewProduct.burnMinutes} mins burn
+                </p>
+                <p className="text-xs text-emerald-700 font-medium">
+                  In Stock ({quickViewProduct.stockPacks} packs ready to ship)
+                </p>
+              </div>
+              <div className="space-y-3 pt-4 border-t border-zinc-100">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-zinc-500">{t.retailPriceLabel}</span>
+                  <span className={`text-xl font-bold font-mono tabular-nums ${theme.primaryText}`}>
+                    ₹{quickViewProduct.retailPrice}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleAddToCart(quickViewProduct.id);
+                    setQuickViewProduct(null);
+                    if (viewMode === 'mobile') {
+                      setMobileTab('cart');
+                    } else {
+                      setCartOpen(true);
+                    }
+                  }}
+                  className={`w-full py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                >
+                  {t.addToCart}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Printable Invoice Modal */}
+      {invoiceOrder && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-zinc-200 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-zinc-200 pb-4">
+              <BrandLogo
+                size="lg"
+                subText={`Order #${invoiceOrder.orderNumber} · Retail Tax Invoice`}
+              />
+              <button
+                type="button"
+                onClick={() => setInvoiceOrder(null)}
+                className="p-1.5 text-zinc-500 hover:text-zinc-900 cursor-pointer no-print"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-xs bg-[#F8F7F4] p-3.5 rounded-xl border border-zinc-200">
+              <div>
+                <p className="text-zinc-500">Billed To</p>
+                <p className="font-semibold text-zinc-900 mt-0.5">{invoiceOrder.buyerName}</p>
+                <p className="text-zinc-600">{invoiceOrder.buyerPhone}</p>
+                <p className="text-zinc-600 mt-0.5">{invoiceOrder.deliveryAddress}</p>
+              </div>
+              <div className="text-right">
+                <p className="text-zinc-500">Tracking & Payment</p>
+                <p className="font-mono font-semibold text-zinc-900 mt-0.5">
+                  {invoiceOrder.trackingCode || `PP-TRK-${invoiceOrder.orderNumber}`}
+                </p>
+                <p className="text-zinc-600">{invoiceOrder.courierPartner || 'Pooja Express Logistics'}</p>
+                <p className="text-zinc-700 font-medium mt-0.5">
+                  {invoiceOrder.paymentMethod} · {invoiceOrder.paymentStatus}
+                </p>
+              </div>
+            </div>
+            <div className="space-y-2 text-xs">
+              {invoiceOrder.items.map((item) => (
+                <div key={item.productId} className="flex justify-between py-1.5 border-b border-zinc-100">
+                  <span>
+                    {lang === 'ta' ? item.productNameTa : item.productNameEn} × {item.qty} (@ ₹{item.unitPrice})
+                  </span>
+                  <span className="font-mono font-semibold tabular-nums">
+                    ₹{item.lineTotal.toLocaleString('en-IN')}
+                  </span>
+                </div>
+              ))}
+              {invoiceOrder.discountAmount && invoiceOrder.discountAmount > 0 && (
+                <div className="flex justify-between text-emerald-700 font-medium">
+                  <span>Coupon Discount ({invoiceOrder.couponCode})</span>
+                  <span className="font-mono tabular-nums">-₹{invoiceOrder.discountAmount.toLocaleString('en-IN')}</span>
+                </div>
+              )}
+              <div className="flex justify-between pt-2 text-sm font-bold text-zinc-900">
+                <span>Grand Total</span>
+                <span className={`font-mono tabular-nums ${theme.primaryText}`}>
+                  ₹{invoiceOrder.totalAmount.toLocaleString('en-IN')}
+                </span>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-zinc-200 no-print">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className={`px-4 py-2 text-xs font-semibold text-white rounded-lg flex items-center gap-1.5 cursor-pointer ${theme.primaryBg}`}
+              >
+                <Printer className="w-3.5 h-3.5" />
+                {lang === 'ta' ? 'ரசீது பிரிண்ட்' : 'Print Invoice'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setInvoiceOrder(null)}
+                className="px-4 py-2 text-xs font-medium border border-zinc-300 rounded-lg cursor-pointer"
+              >
+                {lang === 'ta' ? 'மூடு' : 'Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Auth Modal */}
+      {authModalOpen && (
+        <CustomerAuthModal
+          lang={lang}
+          theme={theme}
+          authMode={authMode}
+          setAuthMode={(m) => {
+            setAuthMode(m);
+            setAuthStatusMsg(null);
+          }}
+          signInPhone={signInPhone}
+          setSignInPhone={setSignInPhone}
+          signInPassword={signInPassword}
+          setSignInPassword={setSignInPassword}
+          signUpForm={signUpForm}
+          setSignUpForm={setSignUpForm}
+          customers={customers}
+          authStatusMsg={authStatusMsg}
+          onQuickSelect={handleQuickDemoSignIn}
+          onSignIn={handleSignInSubmit}
+          onSignUp={handleSignUpSubmit}
+          onClose={() => setAuthModalOpen(false)}
+        />
+      )}
+    </>
+  );
 
   // ============================================================================
-  // MOBILE APP VIEW — ONLY THE SMARTPHONE FRAME
+  // MOBILE APP VIEW — CLEAN NATIVE MOBILE SHELL (NO TOP PROFILE NAME, BELL NOTIFICATIONS)
   // ============================================================================
   if (viewMode === 'mobile') {
     return (
       <div className="py-6 px-4 flex justify-center items-start">
         <div className="w-full max-w-[395px] h-[780px] bg-[#F8F7F4] border-[9px] border-zinc-900 rounded-[44px] shadow-2xl overflow-hidden flex flex-col relative">
-          {/* Mobile Status Bar + App Header */}
-          <div className={`${theme.primaryBg} text-white shrink-0`}>
-            <div className="px-6 pt-2.5 pb-1 flex items-center justify-between text-[11px] font-mono opacity-90">
+          {/* Compact Modern App Header (Notifications + Cart only; Profile lives in Bottom Bar) */}
+          <div className="bg-white/95 backdrop-blur-md border-b border-zinc-200/80 text-zinc-900 shrink-0">
+            <div className="px-6 pt-2.5 pb-1 flex items-center justify-between text-[11px] font-mono text-zinc-500">
               <span>9:41</span>
-              <span className="w-16 h-3.5 bg-zinc-900/40 rounded-full" />
+              <span className="w-16 h-3.5 bg-zinc-900 rounded-full" />
               <span>5G · 100%</span>
             </div>
-            <div className="h-12 px-4 flex items-center justify-between gap-2">
-              <span className="font-display font-bold text-base truncate">{t.brand}</span>
-              <div className="flex items-center gap-1">
+            <div className="h-14 px-3.5 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setMobileTab('home')}
+                className="min-w-0 text-left cursor-pointer"
+              >
+                <BrandLogo
+                  size="sm"
+                  textClassName="text-xs text-zinc-900"
+                  subText={lang === 'ta' ? 'பூஜா & ஊதுபத்தி' : 'Direct Factory Store'}
+                  subTextClassName="text-zinc-500"
+                />
+              </button>
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setAuthModalOpen(true)}
-                  className="min-h-[40px] px-2.5 text-[11px] font-semibold bg-white/15 rounded-lg flex items-center gap-1 cursor-pointer"
+                  onClick={() => setNotificationsOpen((v) => !v)}
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center relative rounded-xl hover:bg-zinc-100 text-zinc-700 cursor-pointer"
+                  aria-label="Notifications"
                 >
-                  <User className="w-3.5 h-3.5" />
-                  <span className="max-w-[70px] truncate">{activeCustomer?.name.split(' ')[0]}</span>
+                  <Bell className="w-5 h-5" />
+                  {unreadNotifCount > 0 && (
+                    <span className={`absolute top-1.5 right-1.5 ${theme.primaryBg} text-white text-[9px] font-mono font-bold tabular-nums min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center`}>
+                      {unreadNotifCount}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
                   onClick={() => setMobileTab('cart')}
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center relative cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center relative rounded-xl hover:bg-zinc-100 text-zinc-700 cursor-pointer"
                   aria-label="Cart"
                 >
                   <ShoppingBag className="w-5 h-5" />
                   {cartCount > 0 && (
-                    <span className="absolute top-1 right-0.5 bg-zinc-900 text-white text-[10px] font-mono tabular-nums px-1.5 rounded-full">
+                    <span className="absolute top-1.5 right-1.5 bg-zinc-900 text-white text-[9px] font-mono font-bold tabular-nums min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center">
                       {cartCount}
                     </span>
                   )}
@@ -464,39 +760,148 @@ export function CustomerPortal({
             </div>
           </div>
 
+          {/* Mobile Notification Drawer inside Phone Frame */}
+          {notificationsOpen && (
+            <div className="absolute inset-x-0 top-[86px] bottom-16 z-40 bg-black/40 backdrop-blur-xs flex flex-col">
+              <div className="bg-white border-b border-zinc-200 rounded-b-3xl shadow-xl p-4 space-y-3 max-h-[80%] overflow-y-auto">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-bold text-zinc-900 font-display">
+                      {lang === 'ta' ? 'அறிவிப்புகள்' : 'Notifications'}
+                    </h3>
+                    <p className="text-[11px] text-zinc-500">
+                      {unreadNotifCount} {lang === 'ta' ? 'புதிய செய்திகள்' : 'unread updates'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {unreadNotifCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const all: Record<string, boolean> = {};
+                          customerNotifications.forEach((n) => {
+                            all[n.id] = true;
+                          });
+                          setReadNotifIds(all);
+                        }}
+                        className={`text-[11px] font-semibold cursor-pointer ${theme.primaryText}`}
+                      >
+                        {lang === 'ta' ? 'அனைத்தும் படித்தது' : 'Mark all read'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setNotificationsOpen(false)}
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {customerNotifications.length === 0 ? (
+                  <p className="text-xs text-zinc-500 py-6 text-center">
+                    {lang === 'ta' ? 'புதிய அறிவிப்புகள் இல்லை.' : 'You are all caught up.'}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-zinc-100">
+                    {customerNotifications.map((n) => {
+                      const read = !!readNotifIds[n.id];
+                      return (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => {
+                            setReadNotifIds((prev) => ({ ...prev, [n.id]: true }));
+                            setNotificationsOpen(false);
+                            if (n.orderNumber) {
+                              setTrackedOrderNumber(n.orderNumber);
+                              setMobileTab('orders');
+                            } else if (n.couponCode) {
+                              setCouponInput(n.couponCode);
+                              setMobileTab('cart');
+                            }
+                          }}
+                          className={`w-full py-3 px-2 text-left flex items-start justify-between gap-2 hover:bg-zinc-50 rounded-xl cursor-pointer ${
+                            read ? 'opacity-70' : ''
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-xs font-semibold text-zinc-900 truncate">{n.title}</p>
+                            <p className="text-[11px] text-zinc-500 truncate">{n.subtitle}</p>
+                          </div>
+                          {!read && (
+                            <span className={`text-[10px] font-semibold shrink-0 ${theme.primaryText}`}>
+                              New
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <div className="flex-1" onClick={() => setNotificationsOpen(false)} />
+            </div>
+          )}
+
           {/* Mobile Screen Body */}
           <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+            {lastOrderBanner !== null && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-emerald-900">
+                  {lang === 'ta'
+                    ? `ஆர்டர் #${lastOrderBanner} உறுதிசெய்யப்பட்டது!`
+                    : `Order #${lastOrderBanner} confirmed!`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLastOrderBanner(null)}
+                  className="text-[11px] font-semibold underline text-emerald-800 cursor-pointer"
+                >
+                  OK
+                </button>
+              </div>
+            )}
+
+            {/* MOBILE HOME: HERO + PRODUCTS ONLY (NO CATEGORIES GRID ON HOME) */}
             {mobileTab === 'home' && (
               <>
                 <div className="relative">
-                  <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={lang === 'ta' ? 'சந்தனம், மல்லிகை தேடவும்...' : 'Search agarbathi...'}
-                    className="w-full pl-9 pr-3 py-2.5 text-xs bg-white border border-zinc-200 rounded-xl focus:outline-none"
+                    placeholder={lang === 'ta' ? 'சந்தனம், மல்லிகை தேடவும்...' : 'Search incense or SKU...'}
+                    className="w-full pl-10 pr-3 py-2.5 text-xs bg-white border border-zinc-200 rounded-2xl focus:outline-none"
                   />
                 </div>
 
-                {/* Mobile Hero Card */}
-                <div className={`rounded-2xl overflow-hidden bg-gradient-to-br ${theme.gradientHero} text-white p-4 space-y-2.5`}>
-                  <p className="text-[11px] opacity-90">
-                    {lang === 'ta' ? 'நேரடி தொழிற்சாலை தயாரிப்பு · கோட்: KAVERI10' : 'Direct Factory Craft · Code: KAVERI10'}
-                  </p>
-                  <h2 className="text-base font-bold font-display leading-snug">{t.heroTitle}</h2>
+                {/* Clean Mobile Hero Showcase */}
+                <div className={`rounded-2xl overflow-hidden bg-gradient-to-br ${theme.gradientHero} text-white p-4 space-y-3`}>
+                  <div className="flex items-center gap-3">
+                    <BrandLogo size="md" showText={false} />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold opacity-95 truncate">{APP_NAME_EN}</p>
+                      {customerOffers[0] && (
+                        <p className="text-[11px] font-mono opacity-85">Code: {customerOffers[0].code}</p>
+                      )}
+                    </div>
+                  </div>
+                  <h2 className="text-base font-bold font-display leading-snug text-balance">{t.heroTitle}</h2>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setMobileTab('categories')}
-                      className="px-3.5 py-1.5 text-xs font-semibold bg-white text-zinc-900 rounded-lg cursor-pointer"
+                      className="min-h-[38px] px-3.5 text-xs font-semibold bg-white text-zinc-900 rounded-xl cursor-pointer"
                     >
-                      {t.shopNow}
+                      {t.categories}
                     </button>
                     <button
                       type="button"
                       onClick={() => setMobileTab('orders')}
-                      className="px-3 py-1.5 text-xs font-semibold bg-black/25 text-white rounded-lg flex items-center gap-1 cursor-pointer"
+                      className="min-h-[38px] px-3.5 text-xs font-semibold bg-black/25 text-white rounded-xl flex items-center gap-1.5 cursor-pointer"
                     >
                       <Truck className="w-3.5 h-3.5" />
                       {t.trackOrder}
@@ -504,140 +909,286 @@ export function CustomerPortal({
                   </div>
                 </div>
 
-                {/* Horizontal Categories + Sort */}
-                <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                  {categoryCards.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setCategory(c.id)}
-                      className={`px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0 cursor-pointer border ${
-                        category === c.id
-                          ? `${theme.primaryBg} text-white border-transparent`
-                          : 'bg-white text-zinc-700 border-zinc-200'
-                      }`}
-                    >
-                      {lang === 'ta' ? c.titleTa : c.titleEn}
-                    </button>
-                  ))}
+                {/* Sort + Wishlist Filter Bar */}
+                <div className="flex items-center justify-between gap-2">
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as SortBy)}
+                    className="flex-1 min-h-[40px] px-3 text-xs border border-zinc-200 rounded-xl bg-white text-zinc-700"
+                  >
+                    <option value="featured">{lang === 'ta' ? 'வரிசை: சிறப்பு' : 'Sort: Featured'}</option>
+                    <option value="price_asc">{lang === 'ta' ? 'விலை: குறைவு → அதிகம்' : 'Price: Low to High'}</option>
+                    <option value="price_desc">{lang === 'ta' ? 'விலை: அதிகம் → குறைவு' : 'Price: High to Low'}</option>
+                  </select>
                   {wishlistCount > 0 && (
                     <button
                       type="button"
-                      onClick={() => setCategory('wishlist')}
-                      className={`px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0 cursor-pointer border ${
-                        category === 'wishlist'
+                      onClick={() => setWishlistOnly((v) => !v)}
+                      className={`min-h-[40px] px-3 text-xs font-semibold rounded-xl border flex items-center gap-1 shrink-0 cursor-pointer ${
+                        wishlistOnly
                           ? `${theme.primaryBg} text-white border-transparent`
                           : 'bg-white text-zinc-700 border-zinc-200'
                       }`}
                     >
-                      ❤️ ({wishlistCount})
+                      <Heart className="w-3.5 h-3.5" />
+                      <span>({wishlistCount})</span>
                     </button>
                   )}
                 </div>
 
-                {/* 2-Column Mobile Product Grid */}
-                <div className="grid grid-cols-2 gap-3">
-                  {filteredProducts.map((p) => {
-                    const qty = cart[p.id] || 0;
-                    const wished = !!wishlist[p.id];
-                    return (
-                      <div
-                        key={p.id}
-                        className="bg-white border border-zinc-200 rounded-2xl overflow-hidden flex flex-col justify-between"
-                      >
+                {/* 2-Column Mobile Product Grid Directly on Home */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-bold font-display text-zinc-900">
+                      {wishlistOnly
+                        ? lang === 'ta'
+                          ? 'விருப்பப்பட்ட பொருட்கள்'
+                          : 'Saved Wishlist'
+                        : lang === 'ta'
+                          ? 'நறுமண ஊதுபத்திகள்'
+                          : 'Featured Incense'}
+                    </h3>
+                    <span className="text-[11px] font-mono tabular-nums text-zinc-500">
+                      {homeProducts.length} items
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    {homeProducts.map((p) => {
+                      const qty = cart[p.id] || 0;
+                      const wished = !!wishlist[p.id];
+                      return (
                         <div
-                          className="relative aspect-[4/3] bg-[#EFECE6] cursor-pointer"
-                          onClick={() => setQuickViewProduct(p)}
+                          key={p.id}
+                          className="bg-white border border-zinc-200/90 rounded-2xl overflow-hidden flex flex-col justify-between"
                         >
-                          <ProductVisual image={p.image} alt={p.nameEn} className="w-full h-full" />
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setWishlist((w) => ({ ...w, [p.id]: !w[p.id] }));
-                            }}
-                            className="absolute top-2 right-2 w-7 h-7 rounded-full bg-white/90 flex items-center justify-center cursor-pointer"
-                            aria-label="Wishlist"
+                          <div
+                            className="relative aspect-[4/3] bg-[#EFECE6] cursor-pointer"
+                            onClick={() => setQuickViewProduct(p)}
                           >
-                            <Heart
-                              className={`w-3.5 h-3.5 ${wished ? 'fill-rose-600 text-rose-600' : 'text-zinc-500'}`}
-                            />
-                          </button>
-                        </div>
-                        <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
-                          <div>
-                            <p className="text-[10px] text-zinc-500 truncate">{p.packWeight} · 4.9 ★</p>
-                            <h3 className="text-xs font-semibold text-zinc-900 line-clamp-2 leading-snug mt-0.5">
-                              {lang === 'ta' ? p.nameTa : p.nameEn}
-                            </h3>
+                            <ProductVisual image={p.image} alt={p.nameEn} className="w-full h-full" />
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setWishlist((w) => ({ ...w, [p.id]: !w[p.id] }));
+                              }}
+                              className="absolute top-2 right-2 w-8 h-8 rounded-full bg-white/95 flex items-center justify-center shadow-xs cursor-pointer"
+                              aria-label="Wishlist"
+                            >
+                              <Heart
+                                className={`w-3.5 h-3.5 ${wished ? 'fill-rose-600 text-rose-600' : 'text-zinc-500'}`}
+                              />
+                            </button>
                           </div>
-                          <div className="flex items-center justify-between gap-1 pt-1">
-                            <span className={`text-sm font-bold font-mono tabular-nums ${theme.primaryText}`}>
-                              ₹{p.retailPrice}
-                            </span>
-                            {qty > 0 ? (
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => updateCartQty(p.id, -1)}
-                                  className="w-6 h-6 border border-zinc-300 rounded flex items-center justify-center cursor-pointer"
-                                >
-                                  <Minus className="w-3 h-3" />
-                                </button>
-                                <span className="text-xs font-mono font-bold tabular-nums">{qty}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => updateCartQty(p.id, 1)}
-                                  className="w-6 h-6 border border-zinc-300 rounded flex items-center justify-center cursor-pointer"
-                                >
-                                  <Plus className="w-3 h-3" />
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleAddToCart(p.id)}
-                                className={`px-2.5 py-1.5 text-[11px] font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                          <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
+                            <div>
+                              <p className="text-[10px] text-zinc-500 truncate">
+                                {p.packWeight} · 4.9 ★
+                              </p>
+                              <h3
+                                onClick={() => setQuickViewProduct(p)}
+                                className="text-xs font-semibold text-zinc-900 line-clamp-2 leading-snug mt-0.5 cursor-pointer"
                               >
-                                + {lang === 'ta' ? 'சேர்' : 'Add'}
-                              </button>
-                            )}
+                                {lang === 'ta' ? p.nameTa : p.nameEn}
+                              </h3>
+                            </div>
+                            <div className="flex items-center justify-between gap-1 pt-1">
+                              <span className={`text-sm font-bold font-mono tabular-nums ${theme.primaryText}`}>
+                                ₹{p.retailPrice}
+                              </span>
+                              {qty > 0 ? (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => updateCartQty(p.id, -1)}
+                                    className="w-7 h-7 border border-zinc-300 rounded-lg flex items-center justify-center cursor-pointer"
+                                  >
+                                    <Minus className="w-3 h-3" />
+                                  </button>
+                                  <span className="text-xs font-mono font-bold tabular-nums">{qty}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateCartQty(p.id, 1)}
+                                    className="w-7 h-7 border border-zinc-300 rounded-lg flex items-center justify-center cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddToCart(p.id)}
+                                  className={`px-2.5 py-1.5 text-[11px] font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
+                                >
+                                  + {lang === 'ta' ? 'சேர்' : 'Add'}
+                                </button>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
               </>
             )}
 
+            {/* MOBILE CATEGORIES TAB: 2-COL GRID + SELECTED CATEGORY PRODUCTS IMMEDIATELY BELOW */}
             {mobileTab === 'categories' && (
-              <div className="space-y-3">
-                <h2 className="text-base font-bold font-display text-zinc-900">{t.categories}</h2>
-                <div className="grid grid-cols-1 gap-2.5">
-                  {categoryCards.map((c) => (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-base font-bold font-display text-zinc-900">{t.categories}</h2>
+                    <p className="text-[11px] text-zinc-500">
+                      {lang === 'ta' ? 'வகை தேர்ந்தெடுத்தால் பொருட்கள் கீழே வரும்' : 'Tap a category to view products below'}
+                    </p>
+                  </div>
+                  {category !== 'all' && (
                     <button
-                      key={c.id}
                       type="button"
-                      onClick={() => {
-                        setCategory(c.id);
-                        setMobileTab('home');
-                      }}
-                      className={`p-4 rounded-2xl border text-left flex items-center justify-between cursor-pointer ${
-                        category === c.id ? `${theme.softBg} ${theme.softBorder}` : 'bg-white border-zinc-200'
-                      }`}
+                      onClick={() => setCategory('all')}
+                      className={`text-[11px] font-semibold cursor-pointer ${theme.primaryText}`}
                     >
-                      <div>
-                        <p className="text-sm font-semibold text-zinc-900">
-                          {lang === 'ta' ? c.titleTa : c.titleEn}
-                        </p>
-                        <p className="text-xs text-zinc-500 mt-0.5">
-                          {lang === 'ta' ? c.subTa : c.subEn}
-                        </p>
-                      </div>
-                      <ChevronRight className={`w-4 h-4 ${theme.primaryText}`} />
+                      {lang === 'ta' ? 'அனைத்தும்' : 'Show All'}
                     </button>
-                  ))}
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  {categoryGridItems.map((c) => {
+                    const active = category === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setCategory(c.id)}
+                        className={`rounded-2xl border overflow-hidden text-left flex flex-col justify-between transition-all cursor-pointer ${
+                          active
+                            ? `${theme.primaryBg} text-white border-transparent shadow-sm`
+                            : 'bg-white border-zinc-200 text-zinc-900'
+                        }`}
+                      >
+                        <div className="h-20 bg-[#EFECE6] relative">
+                          <ProductVisual image={c.image} alt={c.titleEn} className="w-full h-full" />
+                          <span
+                            className={`absolute top-1.5 right-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded-md ${
+                              active ? 'bg-white text-zinc-900 font-bold' : 'bg-zinc-900/75 text-white'
+                            }`}
+                          >
+                            {c.count}
+                          </span>
+                        </div>
+                        <div className="p-2.5">
+                          <p className="text-xs font-bold leading-snug truncate">
+                            {lang === 'ta' ? c.titleTa : c.titleEn}
+                          </p>
+                          <p className={`text-[10px] truncate mt-0.5 ${active ? 'text-white/85' : 'text-zinc-500'}`}>
+                            {lang === 'ta' ? c.subTa : c.subEn}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Selected Category Products Displayed Immediately Below */}
+                <div className="pt-3 border-t border-zinc-200 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold font-display text-zinc-900 truncate">
+                      {activeCategoryObj
+                        ? lang === 'ta'
+                          ? activeCategoryObj.titleTa
+                          : activeCategoryObj.titleEn
+                        : lang === 'ta'
+                          ? 'தேர்ந்தெடுத்த பொருட்கள்'
+                          : 'Category Products'}
+                    </h3>
+                    <span className="text-[11px] font-mono tabular-nums text-zinc-500 shrink-0">
+                      {filteredProducts.length} items
+                    </span>
+                  </div>
+
+                  {filteredProducts.length === 0 ? (
+                    <div className="bg-white border border-zinc-200 rounded-2xl p-5 text-center text-xs text-zinc-500">
+                      {lang === 'ta' ? 'இந்த வகையில் பொருட்கள் இல்லை.' : 'No products in this category yet.'}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3">
+                      {filteredProducts.map((p) => {
+                        const qty = cart[p.id] || 0;
+                        const wished = !!wishlist[p.id];
+                        return (
+                          <div
+                            key={p.id}
+                            className="bg-white border border-zinc-200/90 rounded-2xl overflow-hidden flex flex-col justify-between"
+                          >
+                            <div
+                              className="relative aspect-[4/3] bg-[#EFECE6] cursor-pointer"
+                              onClick={() => setQuickViewProduct(p)}
+                            >
+                              <ProductVisual image={p.image} alt={p.nameEn} className="w-full h-full" />
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setWishlist((w) => ({ ...w, [p.id]: !w[p.id] }));
+                                }}
+                                className="absolute top-2 right-2 w-8 h-8 rounded-full bg-white/95 flex items-center justify-center shadow-xs cursor-pointer"
+                                aria-label="Wishlist"
+                              >
+                                <Heart
+                                  className={`w-3.5 h-3.5 ${wished ? 'fill-rose-600 text-rose-600' : 'text-zinc-500'}`}
+                                />
+                              </button>
+                            </div>
+                            <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
+                              <div>
+                                <p className="text-[10px] text-zinc-500 truncate">{p.packWeight} · 4.9 ★</p>
+                                <h4
+                                  onClick={() => setQuickViewProduct(p)}
+                                  className="text-xs font-semibold text-zinc-900 line-clamp-2 leading-snug mt-0.5 cursor-pointer"
+                                >
+                                  {lang === 'ta' ? p.nameTa : p.nameEn}
+                                </h4>
+                              </div>
+                              <div className="flex items-center justify-between gap-1 pt-1">
+                                <span className={`text-sm font-bold font-mono tabular-nums ${theme.primaryText}`}>
+                                  ₹{p.retailPrice}
+                                </span>
+                                {qty > 0 ? (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => updateCartQty(p.id, -1)}
+                                      className="w-7 h-7 border border-zinc-300 rounded-lg flex items-center justify-center cursor-pointer"
+                                    >
+                                      <Minus className="w-3 h-3" />
+                                    </button>
+                                    <span className="text-xs font-mono font-bold tabular-nums">{qty}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => updateCartQty(p.id, 1)}
+                                      className="w-7 h-7 border border-zinc-300 rounded-lg flex items-center justify-center cursor-pointer"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAddToCart(p.id)}
+                                    className={`px-2.5 py-1.5 text-[11px] font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
+                                  >
+                                    + {lang === 'ta' ? 'சேர்' : 'Add'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -683,9 +1234,16 @@ export function CustomerPortal({
                     <div className="flex items-center justify-between">
                       <div>
                         <span className={`text-xs font-mono font-bold ${theme.primaryText}`}>
-                          #{trackedOrder.orderNumber} · {trackedOrder.trackingCode || `KS-TRK-${trackedOrder.orderNumber}`}
+                          #{trackedOrder.orderNumber} · {trackedOrder.trackingCode || `PP-TRK-${trackedOrder.orderNumber}`}
                         </span>
-                        <p className="text-[11px] text-zinc-500 mt-0.5">{trackedOrder.buyerName}</p>
+                        <p className="text-[11px] text-zinc-500 mt-0.5">
+                          {trackedOrder.buyerName} · {trackedOrder.courierPartner || 'Pooja Express'}
+                        </p>
+                        {trackedOrder.estimatedDelivery && (
+                          <p className="text-[10px] font-mono text-zinc-500">
+                            ETA: {trackedOrder.estimatedDelivery}
+                          </p>
+                        )}
                       </div>
                       <span className="text-xs font-mono font-bold tabular-nums text-emerald-700">
                         {STAGE_LABELS[trackedOrder.status].pct}%
@@ -717,14 +1275,24 @@ export function CustomerPortal({
                       ))}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleReorder(trackedOrder)}
-                      className="w-full py-2 text-xs font-semibold border border-zinc-300 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer hover:bg-zinc-50"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      {t.reorder}
-                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleReorder(trackedOrder)}
+                        className="py-2 text-xs font-semibold border border-zinc-300 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer hover:bg-zinc-50"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {t.reorder}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInvoiceOrder(trackedOrder)}
+                        className="py-2 text-xs font-semibold border border-zinc-300 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer hover:bg-zinc-50"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        {lang === 'ta' ? 'ரசீது' : 'Invoice'}
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -746,13 +1314,22 @@ export function CustomerPortal({
                       <span className="font-medium text-emerald-700">
                         {lang === 'ta' ? STAGE_LABELS[ord.status].ta : STAGE_LABELS[ord.status].en}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setTrackedOrderNumber(ord.orderNumber)}
-                        className={`font-semibold underline cursor-pointer ${theme.primaryText}`}
-                      >
-                        {t.trackOrder}
-                      </button>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setInvoiceOrder(ord)}
+                          className="font-medium text-zinc-600 underline cursor-pointer"
+                        >
+                          {lang === 'ta' ? 'ரசீது' : 'Invoice'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTrackedOrderNumber(ord.orderNumber)}
+                          className={`font-semibold underline cursor-pointer ${theme.primaryText}`}
+                        >
+                          {t.trackOrder}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -806,37 +1383,56 @@ export function CustomerPortal({
                             >
                               <Plus className="w-3 h-3" />
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(product.id, -qty)}
+                              className="w-7 h-7 flex items-center justify-center text-zinc-400 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </div>
                       ))}
                     </div>
 
-                    {/* Promo Coupon Box */}
+                    {/* Dynamic Promo Coupon Box */}
                     <div className="bg-white border border-zinc-200 rounded-2xl p-3 space-y-2">
                       <div className="flex gap-1.5">
                         <input
                           type="text"
                           value={couponInput}
                           onChange={(e) => setCouponInput(e.target.value)}
-                          placeholder="Coupon: KAVERI10"
+                          placeholder={customerOffers[0] ? `Coupon: ${customerOffers[0].code}` : 'Promo Code'}
                           className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-zinc-300 rounded-lg uppercase"
                         />
                         <button
                           type="button"
-                          onClick={handleApplyCoupon}
+                          onClick={() => handleApplyCoupon()}
                           className="px-3 py-1.5 text-xs font-semibold bg-zinc-900 text-white rounded-lg cursor-pointer"
                         >
                           Apply
                         </button>
                       </div>
+                      {customerOffers.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {customerOffers.map((off) => (
+                            <button
+                              key={off.id}
+                              type="button"
+                              onClick={() => handleApplyCoupon(off.code)}
+                              className="px-2 py-1 text-[10px] font-mono font-semibold bg-amber-50 border border-amber-200 text-amber-900 rounded-md cursor-pointer"
+                            >
+                              {off.code} ({off.discountType === 'percent' ? `${off.discountValue}%` : `₹${off.discountValue}`})
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       {couponInfo.valid && (
                         <p className="text-[11px] text-emerald-700 font-medium">
                           {couponInfo.label} (-₹{couponInfo.amount})
                         </p>
                       )}
-                      {couponError && (
-                        <p className="text-[11px] text-rose-600">Try KAVERI10 or FESTIVE50</p>
-                      )}
+                      {couponErrorMsg && <p className="text-[11px] text-rose-600">{couponErrorMsg}</p>}
                     </div>
 
                     <div className="bg-white border border-zinc-200 rounded-2xl p-3.5 space-y-3">
@@ -863,7 +1459,15 @@ export function CustomerPortal({
                           value={upiId}
                           onChange={(e) => setUpiId(e.target.value)}
                           placeholder="UPI ID"
-                          className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-lg"
+                          className="w-full px-3 py-2 text-xs font-mono border border-zinc-300 rounded-lg"
+                        />
+                      )}
+                      {paymentMethod === 'Card' && (
+                        <input
+                          type="text"
+                          readOnly
+                          value={`VISA •••• •••• •••• ${cardLast4}`}
+                          className="w-full px-3 py-2 text-xs font-mono border border-zinc-300 rounded-lg bg-zinc-50"
                         />
                       )}
                       <div className="flex justify-between text-sm font-bold pt-1 border-t border-zinc-100">
@@ -886,46 +1490,134 @@ export function CustomerPortal({
 
             {mobileTab === 'profile' && (
               <div className="space-y-3">
-                <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-sm font-bold text-zinc-900">{activeCustomer?.name}</p>
+                <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-zinc-900 truncate">{activeCustomer?.name}</p>
                       <p className="text-xs text-zinc-500">{activeCustomer?.phone}</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setAuthModalOpen(true)}
-                      className={`px-3 py-1.5 text-[11px] font-semibold rounded-lg text-white cursor-pointer ${theme.primaryBg}`}
-                    >
-                      {t.signIn} / {t.signUp}
-                    </button>
-                  </div>
-                  <p className="text-xs text-zinc-600 pt-2 border-t border-zinc-100">
-                    {activeCustomer?.address}
-                  </p>
-                  <div className="grid grid-cols-2 gap-2 pt-1 text-center text-xs">
-                    <div className="p-2 bg-zinc-50 rounded-lg">
-                      <span className="font-bold font-mono block">{customerOrders.length}</span>
-                      <span className="text-[10px] text-zinc-500">{t.myOrders}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!activeCustomer) return;
+                          setProfileDraft({
+                            name: activeCustomer.name,
+                            phone: activeCustomer.phone,
+                            city: activeCustomer.city,
+                            address: activeCustomer.address,
+                          });
+                          setEditingProfile((v) => !v);
+                        }}
+                        className="px-2.5 py-1.5 text-[11px] font-semibold border border-zinc-300 rounded-lg cursor-pointer flex items-center gap-1"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        {editingProfile ? (lang === 'ta' ? 'ரத்து' : 'Cancel') : lang === 'ta' ? 'திருத்து' : 'Edit'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAuthModalOpen(true)}
+                        className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-white cursor-pointer ${theme.primaryBg}`}
+                      >
+                        {t.signIn}
+                      </button>
                     </div>
-                    <div className="p-2 bg-zinc-50 rounded-lg">
-                      <span className="font-bold font-mono block">{wishlistCount}</span>
-                      <span className="text-[10px] text-zinc-500">Wishlist</span>
-                    </div>
                   </div>
+
+                  {profileSavedMsg && (
+                    <p className="text-xs text-emerald-700 font-medium">
+                      {lang === 'ta' ? 'முகவரி மற்றும் விவரங்கள் சேமிக்கப்பட்டது.' : 'Profile updated successfully.'}
+                    </p>
+                  )}
+
+                  {editingProfile ? (
+                    <form onSubmit={handleSaveProfile} className="space-y-2 text-xs pt-2 border-t border-zinc-100">
+                      <input
+                        required
+                        value={profileDraft.name}
+                        onChange={(e) => setProfileDraft((p) => ({ ...p, name: e.target.value }))}
+                        placeholder="Full Name"
+                        className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                      />
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          required
+                          value={profileDraft.phone}
+                          onChange={(e) => setProfileDraft((p) => ({ ...p, phone: e.target.value }))}
+                          placeholder="Phone"
+                          className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                        />
+                        <input
+                          required
+                          value={profileDraft.city}
+                          onChange={(e) => setProfileDraft((p) => ({ ...p, city: e.target.value }))}
+                          placeholder="City"
+                          className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                        />
+                      </div>
+                      <textarea
+                        rows={2}
+                        required
+                        value={profileDraft.address}
+                        onChange={(e) => setProfileDraft((p) => ({ ...p, address: e.target.value }))}
+                        placeholder="Delivery Address"
+                        className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                      />
+                      <button
+                        type="submit"
+                        className={`w-full py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                      >
+                        {lang === 'ta' ? 'மாற்றங்களை சேமி' : 'Save Address'}
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                      <p className="text-xs text-zinc-600 pt-2 border-t border-zinc-100">
+                        {activeCustomer?.address} · {activeCustomer?.city}
+                      </p>
+                      <div className="grid grid-cols-2 gap-2 pt-1 text-center text-xs">
+                        <div className="p-2 bg-zinc-50 rounded-lg">
+                          <span className="font-bold font-mono block">{customerOrders.length}</span>
+                          <span className="text-[10px] text-zinc-500">{t.myOrders}</span>
+                        </div>
+                        <div className="p-2 bg-zinc-50 rounded-lg">
+                          <span className="font-bold font-mono block">{wishlistCount}</span>
+                          <span className="text-[10px] text-zinc-500">Wishlist</span>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
 
-                <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-2">
-                  <p className="text-xs font-semibold text-zinc-900">{t.paymentDetails}</p>
-                  <p className="text-xs text-zinc-600 font-mono">UPI: {upiId}</p>
-                  <p className="text-xs text-zinc-600 font-mono">Card: •••• •••• •••• {cardLast4}</p>
+                {/* Editable Payment Details on Mobile (Parity with Web) */}
+                <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-2.5 text-xs">
+                  <p className="font-semibold text-zinc-900">{t.paymentDetails}</p>
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] text-zinc-500 block">Primary UPI ID</label>
+                    <input
+                      type="text"
+                      value={upiId}
+                      onChange={(e) => setUpiId(e.target.value)}
+                      className="w-full px-3 py-1.5 border border-zinc-300 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] text-zinc-500 block">Saved Card Last 4 Digits</label>
+                    <input
+                      type="text"
+                      maxLength={4}
+                      value={cardLast4}
+                      onChange={(e) => setCardLast4(e.target.value)}
+                      className="w-full px-3 py-1.5 border border-zinc-300 rounded-lg font-mono"
+                    />
+                  </div>
                 </div>
               </div>
             )}
           </div>
 
           {/* 4-Tab E-Commerce Mobile Bottom Navigation */}
-          <div className="h-16 bg-white border-t border-zinc-200 grid grid-cols-4 shrink-0">
+          <div className="h-16 bg-white/95 backdrop-blur-md border-t border-zinc-200/80 grid grid-cols-4 shrink-0">
             {[
               { id: 'home' as const, icon: Home, label: t.home },
               { id: 'categories' as const, icon: Grid, label: t.categories },
@@ -939,41 +1631,22 @@ export function CustomerPortal({
                   key={tab.id}
                   type="button"
                   onClick={() => setMobileTab(tab.id)}
-                  className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer ${
-                    active ? theme.primaryText : 'text-zinc-500'
+                  className={`relative flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors ${
+                    active ? `${theme.primaryText} font-semibold` : 'text-zinc-500 hover:text-zinc-800'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
-                  <span className="text-[10px] font-medium mt-0.5 truncate max-w-[64px]">{tab.label}</span>
+                  {active && (
+                    <span className={`absolute top-0 w-7 h-0.5 rounded-full ${theme.primaryBg}`} />
+                  )}
+                  <Icon className="w-5 h-5" />
+                  <span className="text-[10px] mt-0.5 truncate max-w-[68px]">{tab.label}</span>
                 </button>
               );
             })}
           </div>
         </div>
 
-        {authModalOpen && (
-          <CustomerAuthModal
-            lang={lang}
-            theme={theme}
-            authMode={authMode}
-            setAuthMode={(m) => {
-              setAuthMode(m);
-              setAuthStatusMsg(null);
-            }}
-            signInPhone={signInPhone}
-            setSignInPhone={setSignInPhone}
-            signInPassword={signInPassword}
-            setSignInPassword={setSignInPassword}
-            signUpForm={signUpForm}
-            setSignUpForm={setSignUpForm}
-            customers={customers}
-            authStatusMsg={authStatusMsg}
-            onQuickSelect={handleQuickDemoSignIn}
-            onSignIn={handleSignInSubmit}
-            onSignUp={handleSignUpSubmit}
-            onClose={() => setAuthModalOpen(false)}
-          />
-        )}
+        {sharedModals}
       </div>
     );
   }
@@ -983,16 +1656,16 @@ export function CustomerPortal({
   // ============================================================================
   return (
     <div className="min-h-full flex flex-col bg-[#F8F7F4]">
-      {/* Authentic E-Commerce Storefront Header inside Monitor */}
-      <div className="bg-white border-b border-zinc-200 sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
-          <div className="flex items-center gap-8">
+      {/* Storefront Header with Clear Logo */}
+      <div className="bg-white border-b border-zinc-200 sticky top-0 z-30 no-print">
+        <div className="max-w-6xl mx-auto px-6 h-20 flex items-center justify-between gap-6">
+          <div className="flex items-center gap-6">
             <button
               type="button"
               onClick={() => setStorePage('home')}
-              className={`text-lg font-bold font-display whitespace-nowrap cursor-pointer ${theme.primaryText}`}
+              className="whitespace-nowrap cursor-pointer text-left"
             >
-              {t.brand}
+              <BrandLogo size="lg" textClassName={`text-base sm:text-lg ${theme.primaryText}`} />
             </button>
 
             <nav className="hidden md:flex items-center gap-5 text-xs font-medium text-zinc-600">
@@ -1080,125 +1753,114 @@ export function CustomerPortal({
           </div>
         )}
 
-        {/* VIEW 1 & 2: HOME & CATEGORIES */}
-        {(storePage === 'home' || storePage === 'categories') && (
+        {/* VIEW 1: HOME (HERO + PRODUCTS ONLY — NO CATEGORIES GRID ON HOME) */}
+        {storePage === 'home' && (
           <>
-            {storePage === 'home' && (
-              <section className={`bg-white border ${theme.softBorder} rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch`}>
-                <div className={`lg:col-span-6 p-8 sm:p-10 flex flex-col justify-between gap-6 ${theme.softBg}`}>
-                  <div className="space-y-3">
-                    <p className={`text-xs font-semibold ${theme.primaryText}`}>
-                      {lang === 'ta'
-                        ? 'நேரடி தொழிற்சாலை தயாரிப்பு · கோட் KAVERI10 (10% தள்ளுபடி)'
-                        : 'Traditional Artisanal Craft · Use KAVERI10 for 10% Off'}
-                    </p>
-                    <h1 className="text-3xl font-bold text-zinc-900 font-display leading-tight text-balance">
-                      {t.heroTitle}
-                    </h1>
-                    <p className="text-sm text-zinc-600 leading-relaxed">{t.heroSubtitle}</p>
+            <section className={`bg-white border border-zinc-200/90 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch shadow-xs`}>
+              <div className={`lg:col-span-6 p-8 sm:p-10 flex flex-col justify-between gap-6 ${theme.softBg}`}>
+                <div className="space-y-4">
+                  <div className="flex items-center gap-4">
+                    <BrandLogo size="xl" showText={false} />
+                    <div>
+                      <p className={`text-sm font-bold font-display ${theme.primaryText}`}>{APP_NAME_EN}</p>
+                      {customerOffers[0] && (
+                        <p className="text-xs font-medium text-zinc-700 mt-0.5">
+                          {lang === 'ta' ? 'கூப்பன்:' : 'Use Code:'}{' '}
+                          <span className="font-mono font-bold">{customerOffers[0].code}</span>
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setStorePage('categories')}
-                      className={`px-5 py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg} ${theme.primaryHover}`}
-                    >
-                      {t.shopNow}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStorePage('orders')}
-                      className="px-5 py-2.5 text-xs font-semibold bg-white border border-zinc-300 text-zinc-800 rounded-lg hover:bg-zinc-50 flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Truck className="w-3.5 h-3.5" />
-                      {t.trackOrder}
-                    </button>
-                  </div>
+                  <h1 className="text-3xl font-bold text-zinc-900 font-display leading-tight text-balance">
+                    {t.heroTitle}
+                  </h1>
+                  <p className="text-sm text-zinc-600 leading-relaxed">{t.heroSubtitle}</p>
                 </div>
-                <div className="lg:col-span-6 min-h-[260px] bg-[#EFECE6]">
-                  <img
-                    src="/src/assets/images/hero_agarbathi_craft_1796902681151.jpg"
-                    alt="Kaveri Sugandh Agarbathi Collection"
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-              </section>
-            )}
-
-            {/* Category Cards Strip */}
-            <section className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-xl font-semibold text-zinc-900 font-display">{t.categories}</h2>
-                {wishlistCount > 0 && (
+                <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
-                    onClick={() => setCategory(category === 'wishlist' ? 'all' : 'wishlist')}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border flex items-center gap-1.5 cursor-pointer ${
-                      category === 'wishlist'
-                        ? `${theme.primaryBg} text-white border-transparent`
-                        : 'bg-white border-zinc-200 text-zinc-700'
-                    }`}
+                    onClick={() => setStorePage('categories')}
+                    className={`px-5 py-2.5 text-xs font-semibold text-white rounded-xl cursor-pointer transition-colors ${theme.primaryBg} ${theme.primaryHover}`}
                   >
-                    <Heart className="w-3.5 h-3.5" />
-                    <span>Wishlist ({wishlistCount})</span>
+                    {t.categories}
                   </button>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => setStorePage('orders')}
+                    className="px-5 py-2.5 text-xs font-semibold bg-white border border-zinc-300 text-zinc-800 rounded-xl hover:bg-zinc-50 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Truck className="w-3.5 h-3.5" />
+                    {t.trackOrder}
+                  </button>
+                </div>
               </div>
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                {categoryCards.map((c) => {
-                  const active = category === c.id;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setCategory(c.id)}
-                      className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
-                        active
-                          ? `${theme.primaryBg} text-white border-transparent`
-                          : 'bg-white border-zinc-200 hover:border-zinc-300 text-zinc-900'
-                      }`}
-                    >
-                      <p className="text-sm font-semibold">{lang === 'ta' ? c.titleTa : c.titleEn}</p>
-                      <p className={`text-xs mt-1 ${active ? 'text-white/85' : 'text-zinc-500'}`}>
-                        {lang === 'ta' ? c.subTa : c.subEn}
-                      </p>
-                    </button>
-                  );
-                })}
+              <div className="lg:col-span-6 min-h-[280px] bg-[#EFECE6]">
+                <img
+                  src="/src/assets/images/hero_agarbathi_craft_1796902681151.jpg"
+                  alt={`${APP_NAME_EN} Collection`}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
               </div>
             </section>
 
-            {/* Product Collection Grid */}
-            <section className="space-y-4">
+            {/* Clean Product Collection Directly on Home */}
+            <section className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-xl font-semibold text-zinc-900 font-display">
-                  {lang === 'ta' ? 'நறுமண ஊதுபத்தி தொகுப்பு' : 'Featured Incense Collection'}
-                </h2>
+                <div>
+                  <h2 className="text-xl font-semibold text-zinc-900 font-display">
+                    {wishlistOnly
+                      ? lang === 'ta'
+                        ? 'விருப்பப்பட்ட பொருட்கள்'
+                        : 'Saved Wishlist'
+                      : lang === 'ta'
+                        ? 'நறுமண ஊதுபத்தி தொகுப்பு'
+                        : 'Featured Incense Collection'}
+                  </h2>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    {lang === 'ta'
+                      ? 'தொழிற்சாலை நேரடி சில்லறை விற்பனை விலை'
+                      : 'Fresh hand-rolled blends direct from Pooja Products Manufactures'}
+                  </p>
+                </div>
                 <div className="flex items-center gap-3">
+                  {wishlistCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setWishlistOnly((v) => !v)}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-xl border flex items-center gap-1.5 cursor-pointer ${
+                        wishlistOnly
+                          ? `${theme.primaryBg} text-white border-transparent`
+                          : 'bg-white border-zinc-200 text-zinc-700 hover:bg-zinc-50'
+                      }`}
+                    >
+                      <Heart className="w-3.5 h-3.5" />
+                      <span>Wishlist ({wishlistCount})</span>
+                    </button>
+                  )}
                   <select
                     value={sortBy}
                     onChange={(e) => setSortBy(e.target.value as SortBy)}
-                    className="px-3 py-1.5 text-xs border border-zinc-300 rounded-lg bg-white text-zinc-700 cursor-pointer"
+                    className="px-3 py-1.5 text-xs border border-zinc-300 rounded-xl bg-white text-zinc-700 cursor-pointer"
                   >
                     <option value="featured">{lang === 'ta' ? 'வரிசை: சிறப்பு' : 'Sort: Featured'}</option>
                     <option value="price_asc">{lang === 'ta' ? 'விலை: குறைவு → அதிகம்' : 'Price: Low to High'}</option>
                     <option value="price_desc">{lang === 'ta' ? 'விலை: அதிகம் → குறைவு' : 'Price: High to Low'}</option>
                   </select>
                   <span className="text-xs text-zinc-500 font-mono tabular-nums">
-                    {filteredProducts.length} items
+                    {homeProducts.length} items
                   </span>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {filteredProducts.map((product) => {
+                {homeProducts.map((product) => {
                   const inCartQty = cart[product.id] || 0;
                   const wished = !!wishlist[product.id];
                   return (
                     <div
                       key={product.id}
-                      className="bg-white border border-zinc-200 rounded-xl overflow-hidden flex flex-col justify-between transition-transform duration-150 hover:-translate-y-0.5"
+                      className="bg-white border border-zinc-200/90 rounded-2xl overflow-hidden flex flex-col justify-between transition-all duration-150 hover:-translate-y-0.5 hover:shadow-md"
                     >
                       <div
                         className="relative aspect-[4/3] bg-[#EFECE6] cursor-pointer"
@@ -1211,7 +1873,7 @@ export function CustomerPortal({
                             e.stopPropagation();
                             setWishlist((w) => ({ ...w, [product.id]: !w[product.id] }));
                           }}
-                          className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/90 flex items-center justify-center shadow-xs cursor-pointer"
+                          className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/95 flex items-center justify-center shadow-xs cursor-pointer"
                           aria-label="Save to Wishlist"
                         >
                           <Heart
@@ -1272,7 +1934,7 @@ export function CustomerPortal({
                             <button
                               type="button"
                               onClick={() => handleAddToCart(product.id)}
-                              className={`px-3.5 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg} ${theme.primaryHover}`}
+                              className={`px-3.5 py-2 text-xs font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg} ${theme.primaryHover}`}
                             >
                               + {t.addToCart}
                             </button>
@@ -1287,10 +1949,219 @@ export function CustomerPortal({
           </>
         )}
 
+        {/* VIEW 2: CATEGORIES GRID TAB + SELECTED CATEGORY PRODUCTS IMMEDIATELY BELOW */}
+        {storePage === 'categories' && (
+          <div className="space-y-8">
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-2xl font-bold text-zinc-900 font-display">{t.categories}</h2>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    {lang === 'ta'
+                      ? 'நறுமணப் பிரிவை தேர்வு செய்தால் அதற்கான பொருட்கள் உடனே கீழே தெரியும்'
+                      : 'Select any fragrance category below to filter and display its products immediately underneath'}
+                  </p>
+                </div>
+                {category !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setCategory('all')}
+                    className="px-3 py-1.5 text-xs font-semibold bg-white border border-zinc-300 rounded-xl hover:bg-zinc-50 cursor-pointer"
+                  >
+                    {lang === 'ta' ? 'அனைத்து வகைகளும் பார்' : 'Reset to All Categories'}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+                {categoryGridItems.map((c) => {
+                  const active = category === c.id;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setCategory(c.id)}
+                      className={`rounded-2xl border overflow-hidden text-left transition-all cursor-pointer flex flex-col ${
+                        active
+                          ? `${theme.primaryBg} text-white border-transparent shadow-md`
+                          : 'bg-white border-zinc-200 hover:border-zinc-300 text-zinc-900'
+                      }`}
+                    >
+                      <div className="aspect-[16/10] w-full bg-[#EFECE6] relative">
+                        <ProductVisual image={c.image} alt={c.titleEn} className="w-full h-full" />
+                        <span
+                          className={`absolute top-2 right-2 text-[10px] font-mono px-2 py-0.5 rounded-md ${
+                            active ? 'bg-white text-zinc-900 font-bold' : 'bg-zinc-900/75 text-white'
+                          }`}
+                        >
+                          {c.count}
+                        </span>
+                      </div>
+                      <div className="p-3.5 flex-1">
+                        <p className="text-sm font-semibold leading-snug">
+                          {lang === 'ta' ? c.titleTa : c.titleEn}
+                        </p>
+                        <p className={`text-xs mt-1 line-clamp-2 ${active ? 'text-white/85' : 'text-zinc-500'}`}>
+                          {lang === 'ta' ? c.subTa : c.subEn}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Selected Category Products Displayed Directly Below Category Grid */}
+            <section className="pt-6 border-t border-zinc-200 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xl font-semibold text-zinc-900 font-display">
+                    {activeCategoryObj
+                      ? lang === 'ta'
+                        ? activeCategoryObj.titleTa
+                        : activeCategoryObj.titleEn
+                      : lang === 'ta'
+                        ? 'தேர்ந்தெடுத்த வகையின் பொருட்கள்'
+                        : 'Selected Category Products'}
+                  </h3>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    {activeCategoryObj
+                      ? lang === 'ta'
+                        ? activeCategoryObj.subTa
+                        : activeCategoryObj.subEn
+                      : ''}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as SortBy)}
+                    className="px-3 py-1.5 text-xs border border-zinc-300 rounded-xl bg-white text-zinc-700 cursor-pointer"
+                  >
+                    <option value="featured">{lang === 'ta' ? 'வரிசை: சிறப்பு' : 'Sort: Featured'}</option>
+                    <option value="price_asc">{lang === 'ta' ? 'விலை: குறைவு → அதிகம்' : 'Price: Low to High'}</option>
+                    <option value="price_desc">{lang === 'ta' ? 'விலை: அதிகம் → குறைவு' : 'Price: High to Low'}</option>
+                  </select>
+                  <span className="text-xs text-zinc-500 font-mono tabular-nums">
+                    {filteredProducts.length} items
+                  </span>
+                </div>
+              </div>
+
+              {filteredProducts.length === 0 ? (
+                <div className="bg-white border border-zinc-200 rounded-2xl p-10 text-center space-y-3">
+                  <p className="text-sm text-zinc-600">
+                    {lang === 'ta' ? 'இந்த வகையில் பொருட்கள் இல்லை.' : 'No products matched this category.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setCategory('all')}
+                    className={`px-4 py-2 text-xs font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
+                  >
+                    {lang === 'ta' ? 'அனைத்து பொருட்களையும் பார்' : 'View All Products'}
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  {filteredProducts.map((product) => {
+                    const inCartQty = cart[product.id] || 0;
+                    const wished = !!wishlist[product.id];
+                    return (
+                      <div
+                        key={product.id}
+                        className="bg-white border border-zinc-200/90 rounded-2xl overflow-hidden flex flex-col justify-between transition-all duration-150 hover:-translate-y-0.5 hover:shadow-md"
+                      >
+                        <div
+                          className="relative aspect-[4/3] bg-[#EFECE6] cursor-pointer"
+                          onClick={() => setQuickViewProduct(product)}
+                        >
+                          <ProductVisual image={product.image} alt={product.nameEn} className="w-full h-full" />
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setWishlist((w) => ({ ...w, [product.id]: !w[product.id] }));
+                            }}
+                            className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/95 flex items-center justify-center shadow-xs cursor-pointer"
+                            aria-label="Save to Wishlist"
+                          >
+                            <Heart
+                              className={`w-4 h-4 ${wished ? 'fill-rose-600 text-rose-600' : 'text-zinc-500'}`}
+                            />
+                          </button>
+                        </div>
+
+                        <div className="p-4 flex-1 flex flex-col justify-between gap-4">
+                          <div className="space-y-1">
+                            <div className="text-xs text-zinc-500 flex items-center gap-1.5">
+                              <span>{product.packWeight}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{product.sticksCount} sticks</span>
+                              <span aria-hidden="true">·</span>
+                              <span>4.9 ★</span>
+                            </div>
+                            <h4
+                              onClick={() => setQuickViewProduct(product)}
+                              className="text-sm font-semibold text-zinc-900 leading-snug cursor-pointer hover:underline"
+                            >
+                              {lang === 'ta' ? product.nameTa : product.nameEn}
+                            </h4>
+                            <p className="text-xs text-zinc-500">
+                              {lang === 'ta' ? product.scentTa : product.scentEn}
+                            </p>
+                          </div>
+
+                          <div className="pt-3 border-t border-zinc-100 flex items-center justify-between gap-2">
+                            <div>
+                              <span className="block text-[11px] text-zinc-500">{t.retailPriceLabel}</span>
+                              <span className={`text-lg font-bold font-mono tabular-nums ${theme.primaryText}`}>
+                                ₹{product.retailPrice}
+                              </span>
+                            </div>
+
+                            {inCartQty > 0 ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => updateCartQty(product.id, -1)}
+                                  className="w-8 h-8 flex items-center justify-center border border-zinc-300 rounded-lg cursor-pointer"
+                                >
+                                  <Minus className="w-3.5 h-3.5" />
+                                </button>
+                                <span className="w-6 text-center text-xs font-mono font-bold tabular-nums">
+                                  {inCartQty}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => updateCartQty(product.id, 1)}
+                                  className="w-8 h-8 flex items-center justify-center border border-zinc-300 rounded-lg cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleAddToCart(product.id)}
+                                className={`px-3.5 py-2 text-xs font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg} ${theme.primaryHover}`}
+                              >
+                                + {t.addToCart}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
         {/* VIEW 3: MY ORDERS + LIVE ORDER TRACKING LOGIC */}
         {storePage === 'orders' && (
           <section className="space-y-6">
-            {/* Live Order Number Tracker Search Bar */}
             <div className="bg-white border border-zinc-200 rounded-xl p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
@@ -1339,12 +2210,13 @@ export function CustomerPortal({
                           Order #{trackedOrder.orderNumber}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>{trackedOrder.trackingCode || `KS-TRK-${trackedOrder.orderNumber}`}</span>
+                        <span>{trackedOrder.trackingCode || `PP-TRK-${trackedOrder.orderNumber}`}</span>
                         <span aria-hidden="true">·</span>
-                        <span>Kaveri Express Logistics</span>
+                        <span>{trackedOrder.courierPartner || 'Pooja Express Logistics'}</span>
                       </div>
                       <p className="text-xs text-zinc-700 mt-1">
                         {trackedOrder.buyerName} · {trackedOrder.deliveryAddress}
+                        {trackedOrder.estimatedDelivery ? ` · ETA: ${trackedOrder.estimatedDelivery}` : ''}
                       </p>
                     </div>
 
@@ -1359,7 +2231,7 @@ export function CustomerPortal({
                       </button>
                       <button
                         type="button"
-                        onClick={() => window.print()}
+                        onClick={() => setInvoiceOrder(trackedOrder)}
                         className="px-3 py-1.5 text-xs font-semibold bg-white border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center gap-1.5 cursor-pointer"
                       >
                         <Printer className="w-3.5 h-3.5" />
@@ -1416,7 +2288,6 @@ export function CustomerPortal({
               )}
             </div>
 
-            {/* Customer Orders History */}
             {customerOrders.length === 0 ? (
               <div className="bg-white border border-zinc-200 rounded-xl p-10 text-center space-y-3">
                 <p className="text-sm text-zinc-600">
@@ -1460,6 +2331,13 @@ export function CustomerPortal({
                               {lang === 'ta' ? STAGE_LABELS[ord.status].ta : STAGE_LABELS[ord.status].en}
                             </span>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => setInvoiceOrder(ord)}
+                            className="px-3 py-1.5 text-xs font-medium border border-zinc-300 rounded-lg hover:bg-zinc-50 cursor-pointer"
+                          >
+                            {lang === 'ta' ? 'ரசீது' : 'Invoice'}
+                          </button>
                           <button
                             type="button"
                             onClick={() => setTrackedOrderNumber(ord.orderNumber)}
@@ -1633,62 +2511,6 @@ export function CustomerPortal({
         )}
       </div>
 
-      {/* Quick View Product Modal */}
-      {quickViewProduct && (
-        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-zinc-200 rounded-2xl max-w-xl w-full overflow-hidden grid grid-cols-1 sm:grid-cols-2 shadow-2xl">
-            <div className="aspect-square bg-[#EFECE6]">
-              <ProductVisual image={quickViewProduct.image} alt={quickViewProduct.nameEn} className="w-full h-full" />
-            </div>
-            <div className="p-6 flex flex-col justify-between gap-4">
-              <div className="space-y-2">
-                <div className="flex justify-between items-start gap-2">
-                  <span className="text-xs font-mono text-zinc-500">{quickViewProduct.sku} · 4.9 ★</span>
-                  <button
-                    type="button"
-                    onClick={() => setQuickViewProduct(null)}
-                    className="p-1 text-zinc-400 hover:text-zinc-900 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-                <h3 className="text-lg font-bold text-zinc-900 font-display">
-                  {lang === 'ta' ? quickViewProduct.nameTa : quickViewProduct.nameEn}
-                </h3>
-                <p className="text-xs text-zinc-600">
-                  {lang === 'ta' ? quickViewProduct.scentTa : quickViewProduct.scentEn}
-                </p>
-                <p className="text-xs text-zinc-500 pt-2">
-                  {quickViewProduct.packWeight} · {quickViewProduct.sticksCount} sticks · {quickViewProduct.burnMinutes} mins burn
-                </p>
-                <p className="text-xs text-emerald-700 font-medium">
-                  In Stock ({quickViewProduct.stockPacks} packs ready to ship)
-                </p>
-              </div>
-              <div className="space-y-3 pt-4 border-t border-zinc-100">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-zinc-500">{t.retailPriceLabel}</span>
-                  <span className={`text-xl font-bold font-mono tabular-nums ${theme.primaryText}`}>
-                    ₹{quickViewProduct.retailPrice}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleAddToCart(quickViewProduct.id);
-                    setQuickViewProduct(null);
-                    setCartOpen(true);
-                  }}
-                  className={`w-full py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
-                >
-                  {t.addToCart}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Slide-over Cart & Payment Drawer */}
       {cartOpen && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex justify-end">
@@ -1756,8 +2578,8 @@ export function CustomerPortal({
                   <p>{activeCustomer?.address}</p>
                 </div>
 
-                {/* Coupon Code Box */}
-                <div className="space-y-1.5">
+                {/* Dynamic Coupon Code Box */}
+                <div className="space-y-2">
                   <div className="flex gap-2">
                     <div className="relative flex-1">
                       <Tag className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -1765,27 +2587,39 @@ export function CustomerPortal({
                         type="text"
                         value={couponInput}
                         onChange={(e) => setCouponInput(e.target.value)}
-                        placeholder="Promo: KAVERI10 / FESTIVE50"
+                        placeholder={customerOffers[0] ? `Promo: ${customerOffers[0].code}` : 'Promo Code'}
                         className="w-full pl-8 pr-2.5 py-1.5 text-xs font-mono border border-zinc-300 rounded-lg bg-white uppercase"
                       />
                     </div>
                     <button
                       type="button"
-                      onClick={handleApplyCoupon}
+                      onClick={() => handleApplyCoupon()}
                       className="px-3 py-1.5 text-xs font-semibold bg-zinc-900 text-white rounded-lg cursor-pointer"
                     >
                       Apply
                     </button>
                   </div>
+                  {customerOffers.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {customerOffers.map((off) => (
+                        <button
+                          key={off.id}
+                          type="button"
+                          onClick={() => handleApplyCoupon(off.code)}
+                          className="px-2 py-1 text-[10px] font-mono font-semibold bg-amber-50 border border-amber-200 text-amber-900 rounded cursor-pointer hover:bg-amber-100"
+                        >
+                          {off.code} ({off.discountType === 'percent' ? `${off.discountValue}%` : `₹${off.discountValue}`})
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {couponInfo.valid && (
                     <div className="flex items-center justify-between text-xs text-emerald-700 font-medium">
                       <span>{couponInfo.label}</span>
                       <span>-₹{couponInfo.amount}</span>
                     </div>
                   )}
-                  {couponError && (
-                    <p className="text-[11px] text-rose-600">Use KAVERI10 (10%) or FESTIVE50 (₹50 off ₹250+)</p>
-                  )}
+                  {couponErrorMsg && <p className="text-[11px] text-rose-600">{couponErrorMsg}</p>}
                 </div>
 
                 <div className="space-y-2">
@@ -1848,30 +2682,7 @@ export function CustomerPortal({
         </div>
       )}
 
-      {/* Sign In / Sign Up Modal */}
-      {authModalOpen && (
-        <CustomerAuthModal
-          lang={lang}
-          theme={theme}
-          authMode={authMode}
-          setAuthMode={(m) => {
-            setAuthMode(m);
-            setAuthStatusMsg(null);
-          }}
-          signInPhone={signInPhone}
-          setSignInPhone={setSignInPhone}
-          signInPassword={signInPassword}
-          setSignInPassword={setSignInPassword}
-          signUpForm={signUpForm}
-          setSignUpForm={setSignUpForm}
-          customers={customers}
-          authStatusMsg={authStatusMsg}
-          onQuickSelect={handleQuickDemoSignIn}
-          onSignIn={handleSignInSubmit}
-          onSignUp={handleSignUpSubmit}
-          onClose={() => setAuthModalOpen(false)}
-        />
-      )}
+      {sharedModals}
     </div>
   );
 }
@@ -2042,36 +2853,34 @@ function CustomerAuthModal({
               onChange={(e) => setSignUpForm((p) => ({ ...p, email: e.target.value }))}
               className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
             />
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="text"
-                placeholder={lang === 'ta' ? 'நகரம்' : 'City'}
-                value={signUpForm.city}
-                onChange={(e) => setSignUpForm((p) => ({ ...p, city: e.target.value }))}
-                className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
-              />
-              <input
-                required
-                minLength={4}
-                type="password"
-                placeholder={lang === 'ta' ? 'கடவுச்சொல் *' : 'Password *'}
-                value={signUpForm.password}
-                onChange={(e) => setSignUpForm((p) => ({ ...p, password: e.target.value }))}
-                className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
-              />
-            </div>
-            <textarea
-              rows={2}
-              placeholder={lang === 'ta' ? 'ஹோம் டெலிவரி முகவரி' : 'Delivery Address'}
+            <input
+              type="text"
+              placeholder={lang === 'ta' ? 'நகரம்' : 'City'}
+              value={signUpForm.city}
+              onChange={(e) => setSignUpForm((p) => ({ ...p, city: e.target.value }))}
+              className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
+            />
+            <input
+              type="text"
+              placeholder={lang === 'ta' ? 'முகவரி' : 'Delivery Address'}
               value={signUpForm.address}
               onChange={(e) => setSignUpForm((p) => ({ ...p, address: e.target.value }))}
+              className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
+            />
+            <input
+              required
+              type="password"
+              minLength={4}
+              placeholder={lang === 'ta' ? 'கடவுச்சொல் (குறைந்தது 4 எழுத்து) *' : 'Password (min 4 chars) *'}
+              value={signUpForm.password}
+              onChange={(e) => setSignUpForm((p) => ({ ...p, password: e.target.value }))}
               className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
             />
             <button
               type="submit"
               className={`w-full py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
             >
-              {lang === 'ta' ? 'கணக்கை உருவாக்கி உள்நுழைக' : 'Create Account & Continue'}
+              {lang === 'ta' ? 'பதிவு செய்து உள்நுழைக' : 'Create Account & Sign In'}
             </button>
           </form>
         )}

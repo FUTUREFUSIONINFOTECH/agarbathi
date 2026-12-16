@@ -3,9 +3,17 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { INITIAL_STORE_STATE, ORDER_STAGES, buildTimeline } from './src/data/seedData.ts';
+import {
+  DEFAULT_CATEGORIES,
+  DEFAULT_OFFERS,
+  INITIAL_STORE_STATE,
+  ORDER_STAGES,
+  buildTimeline,
+} from './src/data/seedData.ts';
 import type {
   AppStoreState,
+  CategoryItem,
+  OfferCoupon,
   Order,
   OrderChannel,
   OrderStage,
@@ -68,11 +76,19 @@ function loadStore(): StoredAppState {
       const raw = fs.readFileSync(STORE_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as StoredAppState;
       if (parsed && Array.isArray(parsed.products) && Array.isArray(parsed.orders)) {
+        if (!Array.isArray(parsed.categories) || parsed.categories.length === 0) {
+          parsed.categories = structuredClone(DEFAULT_CATEGORIES);
+        }
+        if (!Array.isArray(parsed.offers) || parsed.offers.length === 0) {
+          parsed.offers = structuredClone(DEFAULT_OFFERS);
+        }
         parsed.users = (parsed.users || [])
           .filter((u) => u.id !== 'cust-pending-1' || u.verificationStatus === 'approved')
           .map((u) => ({
             ...u,
             verificationStatus: u.role === 'customer' ? 'approved' : u.verificationStatus || 'approved',
+            distributorDiscountPct:
+              u.role === 'distributor' ? (u.distributorDiscountPct ?? 5) : u.distributorDiscountPct,
           }));
         return parsed;
       }
@@ -117,7 +133,13 @@ async function startServer() {
     const {
       name,
       businessName,
+      businessType,
       gstNumber,
+      tradeLicenseNo,
+      panNumber,
+      businessDocName,
+      businessDocUrl,
+      distributorDiscountPct,
       phone,
       email,
       city,
@@ -158,7 +180,16 @@ async function startServer() {
       id: `${role}-${Date.now()}`,
       name: String(name).trim(),
       businessName: businessName ? String(businessName).trim() : undefined,
+      businessType: businessType ? String(businessType).trim() : undefined,
       gstNumber: gstNumber ? String(gstNumber).trim().toUpperCase() : undefined,
+      tradeLicenseNo: tradeLicenseNo ? String(tradeLicenseNo).trim().toUpperCase() : undefined,
+      panNumber: panNumber ? String(panNumber).trim().toUpperCase() : undefined,
+      businessDocName: businessDocName ? String(businessDocName).trim() : undefined,
+      businessDocUrl: businessDocUrl ? String(businessDocUrl) : undefined,
+      distributorDiscountPct:
+        role === 'distributor'
+          ? Math.min(30, Math.max(0, Number(distributorDiscountPct) || 5))
+          : undefined,
       phone: cleanPhone,
       email: cleanEmail,
       city: city ? String(city).trim() : 'Tamil Nadu',
@@ -249,9 +280,10 @@ async function startServer() {
       res.status(404).json({ error: 'User not found.' });
       return;
     }
-    const { action, rejectionReason } = req.body as {
+    const { action, rejectionReason, distributorDiscountPct } = req.body as {
       action: 'approve' | 'reject';
       rejectionReason?: string;
+      distributorDiscountPct?: number;
     };
     if (action !== 'approve' && action !== 'reject') {
       res.status(400).json({ error: 'Action must be approve or reject.' });
@@ -260,6 +292,9 @@ async function startServer() {
     user.verificationStatus = action === 'approve' ? 'approved' : 'rejected';
     user.verifiedAt = new Date().toISOString();
     user.verifiedBy = 'Sundaramoorthy N';
+    if (action === 'approve' && distributorDiscountPct !== undefined) {
+      user.distributorDiscountPct = Math.min(30, Math.max(0, Number(distributorDiscountPct) || 0));
+    }
     user.rejectionReason = action === 'reject' ? (rejectionReason?.trim() || 'Profile details incomplete') : undefined;
     saveStore(store);
     res.json(sanitizeUser(user));
@@ -275,13 +310,129 @@ async function startServer() {
     const body = req.body as Partial<UserAccount>;
     if (body.name !== undefined) user.name = String(body.name).trim() || user.name;
     if (body.businessName !== undefined) user.businessName = String(body.businessName).trim();
+    if (body.businessType !== undefined) user.businessType = String(body.businessType).trim();
     if (body.gstNumber !== undefined) user.gstNumber = String(body.gstNumber).trim().toUpperCase();
+    if (body.tradeLicenseNo !== undefined) user.tradeLicenseNo = String(body.tradeLicenseNo).trim().toUpperCase();
+    if (body.panNumber !== undefined) user.panNumber = String(body.panNumber).trim().toUpperCase();
+    if (body.businessDocName !== undefined) user.businessDocName = String(body.businessDocName).trim();
+    if (body.businessDocUrl !== undefined) user.businessDocUrl = String(body.businessDocUrl);
+    if (body.distributorDiscountPct !== undefined) {
+      user.distributorDiscountPct = Math.min(30, Math.max(0, Number(body.distributorDiscountPct) || 0));
+    }
     if (body.phone !== undefined) user.phone = String(body.phone).trim() || user.phone;
     if (body.email !== undefined) user.email = String(body.email).trim() || user.email;
     if (body.city !== undefined) user.city = String(body.city).trim() || user.city;
     if (body.address !== undefined) user.address = String(body.address).trim() || user.address;
     saveStore(store);
     res.json(sanitizeUser(user));
+  });
+
+  // Manufacturer: Category Management CRUD
+  app.post('/api/categories', (req, res) => {
+    const body = req.body as Partial<CategoryItem>;
+    if (!body.nameEn) {
+      res.status(400).json({ error: 'Category English name is required.' });
+      return;
+    }
+    const slug =
+      body.slug?.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-') ||
+      body.nameEn.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const newCat: CategoryItem = {
+      id: `cat-${Date.now()}`,
+      slug,
+      nameEn: body.nameEn.trim(),
+      nameTa: body.nameTa?.trim() || body.nameEn.trim(),
+      descriptionEn: body.descriptionEn?.trim() || 'Handcrafted pooja essentials',
+      descriptionTa: body.descriptionTa?.trim() || 'பாரம்பரிய பூஜை நறுமணப் பொருட்கள்',
+      image: body.image || '/src/assets/images/product_sandalwood_incense_1796902681412.jpg',
+      active: body.active !== undefined ? Boolean(body.active) : true,
+    };
+    store.categories.push(newCat);
+    saveStore(store);
+    res.status(201).json(newCat);
+  });
+
+  app.patch('/api/categories/:id', (req, res) => {
+    const cat = store.categories.find((c) => c.id === req.params.id);
+    if (!cat) {
+      res.status(404).json({ error: 'Category not found.' });
+      return;
+    }
+    const body = req.body as Partial<CategoryItem>;
+    if (body.nameEn !== undefined) cat.nameEn = String(body.nameEn).trim() || cat.nameEn;
+    if (body.nameTa !== undefined) cat.nameTa = String(body.nameTa).trim() || cat.nameTa;
+    if (body.descriptionEn !== undefined) cat.descriptionEn = String(body.descriptionEn).trim();
+    if (body.descriptionTa !== undefined) cat.descriptionTa = String(body.descriptionTa).trim();
+    if (body.image !== undefined && body.image.trim()) cat.image = body.image;
+    if (body.active !== undefined) cat.active = Boolean(body.active);
+    saveStore(store);
+    res.json(cat);
+  });
+
+  app.delete('/api/categories/:id', (req, res) => {
+    const idx = store.categories.findIndex((c) => c.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Category not found.' });
+      return;
+    }
+    const [removed] = store.categories.splice(idx, 1);
+    saveStore(store);
+    res.json({ deleted: removed.id });
+  });
+
+  // Manufacturer: Offers & Coupons CRUD
+  app.post('/api/offers', (req, res) => {
+    const body = req.body as Partial<OfferCoupon>;
+    if (!body.code || !body.discountValue) {
+      res.status(400).json({ error: 'Coupon code and discount value are required.' });
+      return;
+    }
+    const newOffer: OfferCoupon = {
+      id: `off-${Date.now()}`,
+      code: String(body.code).trim().toUpperCase(),
+      titleEn: body.titleEn?.trim() || `${body.code} Offer`,
+      titleTa: body.titleTa?.trim() || body.titleEn?.trim() || `${body.code} சலுகை`,
+      audience: body.audience || 'all',
+      discountType: body.discountType || 'percent',
+      discountValue: Math.max(1, Number(body.discountValue)),
+      minOrderAmount: Math.max(0, Number(body.minOrderAmount) || 0),
+      active: body.active !== undefined ? Boolean(body.active) : true,
+      expiresAt: body.expiresAt || '2026-12-31',
+    };
+    store.offers.unshift(newOffer);
+    saveStore(store);
+    res.status(201).json(newOffer);
+  });
+
+  app.patch('/api/offers/:id', (req, res) => {
+    const offer = store.offers.find((o) => o.id === req.params.id);
+    if (!offer) {
+      res.status(404).json({ error: 'Offer not found.' });
+      return;
+    }
+    const body = req.body as Partial<OfferCoupon>;
+    if (body.code !== undefined) offer.code = String(body.code).trim().toUpperCase() || offer.code;
+    if (body.titleEn !== undefined) offer.titleEn = String(body.titleEn).trim() || offer.titleEn;
+    if (body.titleTa !== undefined) offer.titleTa = String(body.titleTa).trim() || offer.titleTa;
+    if (body.audience !== undefined) offer.audience = body.audience;
+    if (body.discountType !== undefined) offer.discountType = body.discountType;
+    if (body.discountValue !== undefined) offer.discountValue = Math.max(1, Number(body.discountValue));
+    if (body.minOrderAmount !== undefined) offer.minOrderAmount = Math.max(0, Number(body.minOrderAmount));
+    if (body.active !== undefined) offer.active = Boolean(body.active);
+    if (body.expiresAt !== undefined) offer.expiresAt = body.expiresAt;
+    saveStore(store);
+    res.json(offer);
+  });
+
+  app.delete('/api/offers/:id', (req, res) => {
+    const idx = store.offers.findIndex((o) => o.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Offer not found.' });
+      return;
+    }
+    const [removed] = store.offers.splice(idx, 1);
+    saveStore(store);
+    res.json({ deleted: removed.id });
   });
 
   // Manufacturer: Add Product
@@ -294,6 +445,7 @@ async function startServer() {
     const newProduct: Product = {
       id: `prod-${Date.now()}`,
       sku: body.sku || `KS-${Math.floor(100 + Math.random() * 900)}`,
+      categoryId: body.categoryId || store.categories[0]?.id || 'cat-woody',
       nameEn: body.nameEn.trim(),
       nameTa: body.nameTa?.trim() || body.nameEn.trim(),
       scentEn: body.scentEn?.trim() || 'Natural Herbal Blend',
@@ -314,7 +466,7 @@ async function startServer() {
     res.status(201).json(newProduct);
   });
 
-  // Manufacturer: Update Product (prices, stock, image, active status)
+  // Manufacturer: Update Product (prices, stock, image, category, MOQ, active status)
   app.patch('/api/products/:id', (req, res) => {
     const prod = store.products.find((p) => p.id === req.params.id);
     if (!prod) {
@@ -325,15 +477,30 @@ async function startServer() {
     if (body.nameEn !== undefined) prod.nameEn = String(body.nameEn).trim() || prod.nameEn;
     if (body.nameTa !== undefined) prod.nameTa = String(body.nameTa).trim() || prod.nameTa;
     if (body.scentEn !== undefined) prod.scentEn = String(body.scentEn).trim() || prod.scentEn;
+    if (body.scentTa !== undefined) prod.scentTa = String(body.scentTa).trim() || prod.scentTa;
+    if (body.categoryId !== undefined) prod.categoryId = body.categoryId;
     if (body.packWeight !== undefined) prod.packWeight = String(body.packWeight).trim() || prod.packWeight;
     if (body.manufacturingCost !== undefined) prod.manufacturingCost = Math.max(0, Number(body.manufacturingCost));
     if (body.wholesalePrice !== undefined) prod.wholesalePrice = Math.max(1, Number(body.wholesalePrice));
     if (body.retailPrice !== undefined) prod.retailPrice = Math.max(1, Number(body.retailPrice));
+    if (body.minWholesaleQty !== undefined) prod.minWholesaleQty = Math.max(1, Number(body.minWholesaleQty));
     if (body.stockPacks !== undefined) prod.stockPacks = Math.max(0, Number(body.stockPacks));
     if (body.image !== undefined && body.image.trim()) prod.image = body.image;
     if (body.active !== undefined) prod.active = Boolean(body.active);
     saveStore(store);
     res.json(prod);
+  });
+
+  // Manufacturer: Delete Product
+  app.delete('/api/products/:id', (req, res) => {
+    const idx = store.products.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const [removed] = store.products.splice(idx, 1);
+    saveStore(store);
+    res.json({ deleted: removed.id });
   });
 
   // Place Order (Customer Retail, Distributor Wholesale, or Distributor Sales Desk)
@@ -349,6 +516,7 @@ async function startServer() {
       pricingTier,
       items,
       paymentMethod,
+      paymentRef,
       couponCode,
       discountAmount,
     } = req.body as {
@@ -362,6 +530,7 @@ async function startServer() {
       pricingTier: 'retail' | 'wholesale';
       items: { productId: string; qty: number }[];
       paymentMethod: Order['paymentMethod'];
+      paymentRef?: string;
       couponCode?: string;
       discountAmount?: number;
     };
@@ -408,6 +577,7 @@ async function startServer() {
     const orderNumber = store.nextOrderNumber;
     store.nextOrderNumber += 1;
     const nowIso = new Date().toISOString();
+    const isPaidImmediate = paymentMethod !== 'Cash on Delivery' && paymentMethod !== 'Credit 15 Days';
 
     const newOrder: Order = {
       id: `ord-${orderNumber}`,
@@ -418,7 +588,7 @@ async function startServer() {
       buyerName: buyerName.trim(),
       buyerPhone: buyerPhone?.trim() || '+91 98400 00000',
       deliveryAddress: deliveryAddress?.trim() || 'Tamil Nadu',
-      sellerName: sellerName || 'Kaveri Sugandh Manufacturer',
+      sellerName: sellerName || 'Pooja Products Manufactures',
       pricingTier: pricingTier || 'retail',
       items: orderItems,
       totalAmount,
@@ -426,8 +596,13 @@ async function startServer() {
       discountAmount: safeDiscount > 0 ? safeDiscount : undefined,
       couponCode: couponCode?.trim() || undefined,
       trackingCode: `KS-TRK-${orderNumber}`,
+      courierPartner:
+        channel === 'manufacturer_to_distributor' ? 'Kaveri Cargo Logistics' : 'ST Courier Express',
+      estimatedDelivery: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
       paymentMethod: paymentMethod || 'UPI',
-      paymentStatus: paymentMethod === 'Cash on Delivery' || paymentMethod === 'Credit 15 Days' ? 'Pending' : 'Paid',
+      paymentStatus: isPaidImmediate ? 'Paid' : 'Pending',
+      paymentRef: paymentRef?.trim() || (isPaidImmediate ? `TXN-${orderNumber}${Date.now().toString().slice(-4)}` : undefined),
+      paymentVerifiedAt: isPaidImmediate ? nowIso : undefined,
       status: 'order_placed',
       timeline: buildTimeline('order_placed', nowIso),
       createdAt: nowIso,
@@ -441,7 +616,11 @@ async function startServer() {
   // Manufacturer: Update Order Stage (#100 -> Home Delivery)
   app.patch('/api/orders/:orderNumber/stage', (req, res) => {
     const orderNo = Number(req.params.orderNumber);
-    const { status } = req.body as { status: OrderStage };
+    const { status, courierPartner, estimatedDelivery } = req.body as {
+      status: OrderStage;
+      courierPartner?: string;
+      estimatedDelivery?: string;
+    };
     const order = store.orders.find((o) => o.orderNumber === orderNo);
     if (!order) {
       res.status(404).json({ error: `Order #${orderNo} not found.` });
@@ -452,15 +631,25 @@ async function startServer() {
       return;
     }
     order.status = status;
+    if (courierPartner !== undefined && courierPartner.trim()) {
+      order.courierPartner = courierPartner.trim();
+    }
+    if (estimatedDelivery !== undefined && estimatedDelivery.trim()) {
+      order.estimatedDelivery = estimatedDelivery.trim();
+    }
     if (status === 'home_delivered') {
       order.paymentStatus = 'Paid';
+      order.estimatedDelivery = 'Delivered';
+      if (!order.paymentVerifiedAt) {
+        order.paymentVerifiedAt = new Date().toISOString();
+      }
     }
     order.timeline = buildTimeline(status, order.createdAt);
     saveStore(store);
     res.json(order);
   });
 
-  // Mark Order Payment Collected (for COD / Credit 15 Days)
+  // Mark Order Payment Collected / Verified (for COD / Credit 15 Days / UPI Verification)
   app.patch('/api/orders/:orderNumber/payment', (req, res) => {
     const orderNo = Number(req.params.orderNumber);
     const order = store.orders.find((o) => o.orderNumber === orderNo);
@@ -468,7 +657,14 @@ async function startServer() {
       res.status(404).json({ error: `Order #${orderNo} not found.` });
       return;
     }
+    const { paymentRef } = (req.body || {}) as { paymentRef?: string };
     order.paymentStatus = 'Paid';
+    if (paymentRef && paymentRef.trim()) {
+      order.paymentRef = paymentRef.trim();
+    } else if (!order.paymentRef) {
+      order.paymentRef = `VER-${orderNo}-${Date.now().toString().slice(-4)}`;
+    }
+    order.paymentVerifiedAt = new Date().toISOString();
     saveStore(store);
     res.json(order);
   });

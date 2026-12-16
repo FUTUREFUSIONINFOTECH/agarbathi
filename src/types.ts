@@ -15,9 +15,34 @@ export type OrderChannel =
   | 'distributor_to_customer'
   | 'distributor_to_subdistributor';
 
+export interface CategoryItem {
+  id: string;
+  slug: string;
+  nameEn: string;
+  nameTa: string;
+  descriptionEn: string;
+  descriptionTa: string;
+  image: string;
+  active: boolean;
+}
+
+export interface OfferCoupon {
+  id: string;
+  code: string;
+  titleEn: string;
+  titleTa: string;
+  audience: 'customer' | 'distributor' | 'all';
+  discountType: 'percent' | 'flat';
+  discountValue: number;
+  minOrderAmount: number;
+  active: boolean;
+  expiresAt?: string;
+}
+
 export interface Product {
   id: string;
   sku: string;
+  categoryId?: string;
   nameEn: string;
   nameTa: string;
   scentEn: string;
@@ -40,7 +65,13 @@ export interface UserAccount {
   id: string;
   name: string;
   businessName?: string;
+  businessType?: string;
   gstNumber?: string;
+  tradeLicenseNo?: string;
+  panNumber?: string;
+  businessDocName?: string;
+  businessDocUrl?: string;
+  distributorDiscountPct?: number;
   phone: string;
   email: string;
   city: string;
@@ -89,8 +120,12 @@ export interface Order {
   discountAmount?: number;
   couponCode?: string;
   trackingCode?: string;
+  courierPartner?: string;
+  estimatedDelivery?: string;
   paymentMethod: 'UPI' | 'Bank Transfer' | 'Cash on Delivery' | 'Credit 15 Days';
   paymentStatus: 'Paid' | 'Pending';
+  paymentRef?: string;
+  paymentVerifiedAt?: string;
   status: OrderStage;
   timeline: OrderTimelineEntry[];
   createdAt: string;
@@ -135,6 +170,8 @@ export interface ProductionBatch {
 }
 
 export interface AppStoreState {
+  categories: CategoryItem[];
+  offers: OfferCoupon[];
   products: Product[];
   users: UserAccount[];
   orders: Order[];
