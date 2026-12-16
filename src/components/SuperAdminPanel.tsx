@@ -279,6 +279,9 @@ export function SuperAdminPanel({
   // Payments verification state
   const [paymentTab, setPaymentTab] = useState<'orders' | 'suppliers'>('orders');
   const [paymentStatusFilter, setPaymentStatusFilter] = useState<'all' | 'Pending' | 'Paid'>('all');
+  const [paymentChannelFilter, setPaymentChannelFilter] = useState<
+    'all' | 'distributor' | 'customer' | 'network'
+  >('all');
   const [paymentRefInputs, setPaymentRefInputs] = useState<Record<number, string>>({});
 
   // Offers & Coupons state
@@ -308,6 +311,7 @@ export function SuperAdminPanel({
   });
 
   const [showAddDistributor, setShowAddDistributor] = useState(false);
+  const [selectedParentDistFilter, setSelectedParentDistFilter] = useState<string>('all');
   const [inspectingUser, setInspectingUser] = useState<UserAccount | null>(null);
   const [rejectionNote, setRejectionNote] = useState('');
   const [approvalDiscountDraft, setApprovalDiscountDraft] = useState<Record<string, number>>({});
@@ -385,6 +389,46 @@ export function SuperAdminPanel({
 
     const distSecondaryRevenue = distSecondaryOrders.reduce((s, o) => s + o.totalAmount, 0);
 
+    const distPaidRevenue = mfgToDistOrders
+      .filter((o) => o.paymentStatus === 'Paid')
+      .reduce((s, o) => s + o.totalAmount, 0);
+    const distPendingCredit = mfgToDistOrders
+      .filter((o) => o.paymentStatus === 'Pending')
+      .reduce((s, o) => s + o.totalAmount, 0);
+    const custPaidRevenue = mfgToCustOrders
+      .filter((o) => o.paymentStatus === 'Paid')
+      .reduce((s, o) => s + o.totalAmount, 0);
+    const custPendingCash = mfgToCustOrders
+      .filter((o) => o.paymentStatus === 'Pending')
+      .reduce((s, o) => s + o.totalAmount, 0);
+    const networkPaidRevenue = distSecondaryOrders
+      .filter((o) => o.paymentStatus === 'Paid')
+      .reduce((s, o) => s + o.totalAmount, 0);
+    const networkPending = distSecondaryOrders
+      .filter((o) => o.paymentStatus === 'Pending')
+      .reduce((s, o) => s + o.totalAmount, 0);
+
+    const monthlyMap: Record<
+      string,
+      { month: string; distWholesale: number; custRetail: number; subDistNetwork: number; mfgMargin: number }
+    > = {};
+    for (const o of store.orders) {
+      const m = (o.createdAt || '').slice(0, 7) || '2026-01';
+      if (!monthlyMap[m]) {
+        monthlyMap[m] = { month: m, distWholesale: 0, custRetail: 0, subDistNetwork: 0, mfgMargin: 0 };
+      }
+      if (o.channel === 'manufacturer_to_distributor') {
+        monthlyMap[m].distWholesale += o.totalAmount;
+        monthlyMap[m].mfgMargin += o.totalAmount - o.totalCost;
+      } else if (o.channel === 'manufacturer_to_customer') {
+        monthlyMap[m].custRetail += o.totalAmount;
+        monthlyMap[m].mfgMargin += o.totalAmount - o.totalCost;
+      } else {
+        monthlyMap[m].subDistNetwork += o.totalAmount;
+      }
+    }
+    const monthlyRevenueLedger = Object.values(monthlyMap).sort((a, b) => b.month.localeCompare(a.month));
+
     const rmByCategory = store.rawMaterialPurchases.reduce<Record<string, number>>((acc, item) => {
       acc[item.category] = (acc[item.category] || 0) + item.totalAmount;
       return acc;
@@ -405,6 +449,13 @@ export function SuperAdminPanel({
       totalMfgCostOfGoods,
       grossSalesMargin: totalMfgSales - totalMfgCostOfGoods,
       distSecondaryRevenue,
+      distPaidRevenue,
+      distPendingCredit,
+      custPaidRevenue,
+      custPendingCash,
+      networkPaidRevenue,
+      networkPending,
+      monthlyRevenueLedger,
       rmByCategory,
     };
   }, [store]);
@@ -536,8 +587,9 @@ export function SuperAdminPanel({
     const mfgOrders = [...tally.mfgToDistOrders, ...tally.mfgToCustOrders];
     downloadCsv(
       'manufacturer_sales_report.csv',
-      ['Order #', 'Channel', 'Buyer', 'Pricing Tier', 'Packs', 'Revenue (INR)', 'Mfg Cost (INR)', 'Profit (INR)', 'Stage'],
+      ['Month', 'Order #', 'Channel', 'Buyer', 'Pricing Tier', 'Packs', 'Revenue (INR)', 'Mfg Cost (INR)', 'Profit (INR)', 'Payment', 'Stage'],
       mfgOrders.map((o) => [
+        (o.createdAt || '').slice(0, 7),
         `#${o.orderNumber}`,
         o.channel === 'manufacturer_to_distributor' ? 'Distributor Wholesale' : 'Direct Customer Retail',
         o.buyerName,
@@ -546,6 +598,7 @@ export function SuperAdminPanel({
         o.totalAmount,
         o.totalCost,
         o.totalAmount - o.totalCost,
+        `${o.paymentMethod} (${o.paymentStatus})`,
         o.status,
       ])
     );
@@ -702,6 +755,62 @@ export function SuperAdminPanel({
                     {store.nextOrderNumber - 1}
                   </p>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setSection('customers')}
+                  className="bg-white border border-zinc-200 rounded-xl p-3.5 text-left hover:border-zinc-300 cursor-pointer"
+                >
+                  <span className="text-[11px] text-zinc-500 block">
+                    {lang === 'ta' ? 'மொத்த கஸ்டமர்கள்' : 'Registered Customers'}
+                  </span>
+                  <span className="text-lg font-bold font-mono tabular-nums text-zinc-900 mt-0.5 block">
+                    {store.users.filter((u) => u.role === 'customer').length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('distributors')}
+                  className="bg-white border border-zinc-200 rounded-xl p-3.5 text-left hover:border-zinc-300 cursor-pointer"
+                >
+                  <span className="text-[11px] text-zinc-500 block">
+                    {lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர்கள்' : 'Approved Distributors'}
+                  </span>
+                  <span className="text-lg font-bold font-mono tabular-nums text-zinc-900 mt-0.5 block">
+                    {distributorAccounts.length}{' '}
+                    {pendingVerificationUsers.length > 0 && (
+                      <span className="text-xs text-indigo-700 font-sans">
+                        (+{pendingVerificationUsers.length} pending)
+                      </span>
+                    )}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('distributors')}
+                  className="bg-white border border-zinc-200 rounded-xl p-3.5 text-left hover:border-zinc-300 cursor-pointer"
+                >
+                  <span className="text-[11px] text-zinc-500 block">
+                    {lang === 'ta' ? 'சப்-டிஸ்ட்ரிபியூட்டர் & கடைகள்' : 'Sub-Distributors & Shops'}
+                  </span>
+                  <span className="text-lg font-bold font-mono tabular-nums text-zinc-900 mt-0.5 block">
+                    {subDistributorAccounts.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('payments')}
+                  className="bg-white border border-amber-200 rounded-xl p-3.5 text-left hover:border-amber-300 cursor-pointer"
+                >
+                  <span className="text-[11px] text-amber-800 block">
+                    {lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் கடன் நிலுவை' : 'Distributor Credit Dues'}
+                  </span>
+                  <span className="text-lg font-bold font-mono tabular-nums text-amber-800 mt-0.5 block">
+                    ₹{tally.distPendingCredit.toLocaleString('en-IN')}
+                  </span>
+                </button>
               </div>
 
               {(pendingVerificationUsers.length > 0 ||
@@ -1955,6 +2064,7 @@ export function SuperAdminPanel({
                         <th className="py-2 font-medium">Business & GSTIN</th>
                         <th className="py-2 font-medium">City & Phone</th>
                         <th className="py-2 font-medium text-right">Partner Disc %</th>
+                        <th className="py-2 font-medium text-right">Sub-Dists / Shops</th>
                         <th className="py-2 font-medium text-right">Orders</th>
                         <th className="py-2 font-medium text-right">Total B2B Purchase ₹</th>
                         <th className="py-2 font-medium text-right">Edit</th>
@@ -1964,10 +2074,17 @@ export function SuperAdminPanel({
                       {distributorAccounts.map((u) => {
                         const userOrders = store.orders.filter(
                           (o) =>
-                            o.buyerId === u.id ||
-                            o.buyerName.toLowerCase() === (u.businessName || u.name).toLowerCase()
+                            o.channel === 'manufacturer_to_distributor' &&
+                            (o.buyerId === u.id ||
+                              o.buyerName.toLowerCase() === (u.businessName || u.name).toLowerCase())
                         );
                         const spend = userOrders.reduce((s, o) => s + o.totalAmount, 0);
+                        const linkedSubs = subDistributorAccounts.filter(
+                          (sub) =>
+                            sub.parentDistributorId === u.id ||
+                            (sub.parentDistributorName || '').toLowerCase() ===
+                              (u.businessName || u.name).toLowerCase()
+                        );
                         return (
                           <tr key={u.id}>
                             <td className="py-2.5 pr-3">
@@ -1981,6 +2098,21 @@ export function SuperAdminPanel({
                             <td className="py-2.5 pr-3 text-zinc-600">{u.city} · {u.phone}</td>
                             <td className="py-2.5 text-right font-mono font-semibold text-amber-800">
                               {u.distributorDiscountPct || 5}%
+                            </td>
+                            <td className="py-2.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedParentDistFilter((prev) => (prev === u.id ? 'all' : u.id))
+                                }
+                                className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold border cursor-pointer ${
+                                  selectedParentDistFilter === u.id
+                                    ? `${theme.primaryBg} text-white border-transparent`
+                                    : 'bg-zinc-50 border-zinc-200 text-zinc-800 hover:bg-zinc-100'
+                                }`}
+                              >
+                                {linkedSubs.length} shops
+                              </button>
                             </td>
                             <td className="py-2.5 text-right font-mono tabular-nums">{userOrders.length}</td>
                             <td className="py-2.5 text-right font-mono tabular-nums font-semibold text-zinc-900">
@@ -2045,6 +2177,22 @@ export function SuperAdminPanel({
                         : 'Supermarkets and retail shops onboarded & approved by parent wholesale distributors.'}
                     </p>
                   </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <select
+                      value={selectedParentDistFilter}
+                      onChange={(e) => setSelectedParentDistFilter(e.target.value)}
+                      className="px-3 py-1.5 border border-zinc-300 rounded-lg bg-white"
+                    >
+                      <option value="all">
+                        {lang === 'ta' ? 'அனைத்து டிஸ்ட்ரிபியூட்டர்கள்' : 'All Parent Distributors'}
+                      </option>
+                      {distributorAccounts.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.businessName || d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 {subDistributorAccounts.length === 0 ? (
@@ -2065,62 +2213,73 @@ export function SuperAdminPanel({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-zinc-100">
-                        {subDistributorAccounts.map((sub) => {
-                          const subOrders = store.orders.filter(
-                            (o) =>
-                              o.channel === 'distributor_to_subdistributor' &&
-                              (o.buyerId === sub.id ||
-                                o.buyerName.toLowerCase() === (sub.businessName || sub.name).toLowerCase())
-                          );
-                          const subSpend = subOrders.reduce((s, o) => s + o.totalAmount, 0);
-                          return (
-                            <tr key={sub.id}>
-                              <td className="py-2.5 pr-3">
-                                <span className="font-semibold text-zinc-900 block">
-                                  {sub.businessName || sub.name}
-                                </span>
-                                <span className="text-[11px] text-zinc-500">
-                                  {sub.name} · {sub.businessType || 'Retail Shop'}
-                                </span>
-                              </td>
-                              <td className="py-2.5 pr-3 font-medium text-zinc-700">
-                                {sub.parentDistributorName || 'Parent Distributor'}
-                              </td>
-                              <td className="py-2.5 pr-3 text-zinc-600">
-                                {sub.city} · {sub.phone}
-                              </td>
-                              <td className="py-2.5 pr-3">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[11px] font-medium ${
-                                    sub.verificationStatus === 'approved'
-                                      ? 'bg-emerald-50 text-emerald-700'
+                        {subDistributorAccounts
+                          .filter((sub) => {
+                            if (selectedParentDistFilter === 'all') return true;
+                            const parent = distributorAccounts.find((d) => d.id === selectedParentDistFilter);
+                            return (
+                              sub.parentDistributorId === selectedParentDistFilter ||
+                              (parent &&
+                                (sub.parentDistributorName || '').toLowerCase() ===
+                                  (parent.businessName || parent.name).toLowerCase())
+                            );
+                          })
+                          .map((sub) => {
+                            const subOrders = store.orders.filter(
+                              (o) =>
+                                o.channel === 'distributor_to_subdistributor' &&
+                                (o.buyerId === sub.id ||
+                                  o.buyerName.toLowerCase() === (sub.businessName || sub.name).toLowerCase())
+                            );
+                            const subSpend = subOrders.reduce((s, o) => s + o.totalAmount, 0);
+                            return (
+                              <tr key={sub.id}>
+                                <td className="py-2.5 pr-3">
+                                  <span className="font-semibold text-zinc-900 block">
+                                    {sub.businessName || sub.name}
+                                  </span>
+                                  <span className="text-[11px] text-zinc-500">
+                                    {sub.name} · {sub.businessType || 'Retail Shop'}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 pr-3 font-medium text-zinc-700">
+                                  {sub.parentDistributorName || 'Parent Distributor'}
+                                </td>
+                                <td className="py-2.5 pr-3 text-zinc-600">
+                                  {sub.city} · {sub.phone}
+                                </td>
+                                <td className="py-2.5 pr-3">
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                                      sub.verificationStatus === 'approved'
+                                        ? 'bg-emerald-50 text-emerald-700'
+                                        : sub.verificationStatus === 'pending'
+                                          ? 'bg-amber-50 text-amber-800'
+                                          : 'bg-rose-50 text-rose-700'
+                                    }`}
+                                  >
+                                    {sub.verificationStatus === 'approved'
+                                      ? 'Approved'
                                       : sub.verificationStatus === 'pending'
-                                        ? 'bg-amber-50 text-amber-800'
-                                        : 'bg-rose-50 text-rose-700'
-                                  }`}
-                                >
-                                  {sub.verificationStatus === 'approved'
-                                    ? 'Approved'
-                                    : sub.verificationStatus === 'pending'
-                                      ? 'Pending Parent'
-                                      : 'Declined'}
-                                </span>
-                              </td>
-                              <td className="py-2.5 text-right font-mono tabular-nums font-semibold text-zinc-900">
-                                ₹{subSpend.toLocaleString('en-IN')}
-                              </td>
-                              <td className="py-2.5 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingUser(sub)}
-                                  className="p-1.5 border border-zinc-300 rounded hover:bg-zinc-50 cursor-pointer"
-                                >
-                                  <Pencil className="w-3 h-3" />
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
+                                        ? 'Pending Parent'
+                                        : 'Declined'}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 text-right font-mono tabular-nums font-semibold text-zinc-900">
+                                  ₹{subSpend.toLocaleString('en-IN')}
+                                </td>
+                                <td className="py-2.5 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingUser(sub)}
+                                    className="p-1.5 border border-zinc-300 rounded hover:bg-zinc-50 cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
                       </tbody>
                     </table>
                   </div>
@@ -2172,6 +2331,51 @@ export function SuperAdminPanel({
                     ))}
                   </div>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setOrderFilter('customer')}
+                  className={`p-3.5 rounded-xl border text-left cursor-pointer ${
+                    orderFilter === 'customer' ? 'bg-emerald-50 border-emerald-300' : 'bg-[#F8F7F4] border-zinc-200'
+                  }`}
+                >
+                  <span className="text-[11px] text-emerald-800 font-medium block">
+                    {lang === 'ta' ? 'நேரடி கஸ்டமர் ஆர்டர்கள் (Retail)' : 'Direct Customer Orders (Retail)'}
+                  </span>
+                  <span className="text-base font-bold font-mono tabular-nums text-zinc-900 mt-0.5 block">
+                    {tally.mfgToCustOrders.length} orders · ₹{tally.custSalesRevenue.toLocaleString('en-IN')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOrderFilter('distributor')}
+                  className={`p-3.5 rounded-xl border text-left cursor-pointer ${
+                    orderFilter === 'distributor' ? 'bg-amber-50 border-amber-300' : 'bg-[#F8F7F4] border-zinc-200'
+                  }`}
+                >
+                  <span className="text-[11px] text-amber-800 font-medium block">
+                    {lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் ஹோல்சேல் ஆர்டர்கள்' : 'Distributor Wholesale Orders'}
+                  </span>
+                  <span className="text-base font-bold font-mono tabular-nums text-zinc-900 mt-0.5 block">
+                    {tally.mfgToDistOrders.length} orders · ₹{tally.distSalesRevenue.toLocaleString('en-IN')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOrderFilter('dist_sales')}
+                  className={`p-3.5 rounded-xl border text-left cursor-pointer ${
+                    orderFilter === 'dist_sales' ? 'bg-indigo-50 border-indigo-300' : 'bg-[#F8F7F4] border-zinc-200'
+                  }`}
+                >
+                  <span className="text-[11px] text-indigo-800 font-medium block">
+                    {lang === 'ta' ? 'சப்-டிஸ்ட்ரிபியூட்டர் & கடை நெட்வொர்க்' : 'Sub-Distributors & Shops Network'}
+                  </span>
+                  <span className="text-base font-bold font-mono tabular-nums text-zinc-900 mt-0.5 block">
+                    {tally.distSecondaryOrders.length} orders · ₹{tally.distSecondaryRevenue.toLocaleString('en-IN')}
+                  </span>
+                </button>
               </div>
 
               <div className="overflow-x-auto">
@@ -2703,21 +2907,81 @@ export function SuperAdminPanel({
 
                 {paymentTab === 'orders' ? (
                   <>
-                    <div className="flex gap-1.5">
-                      {(['all', 'Pending', 'Paid'] as const).map((st) => (
-                        <button
-                          key={st}
-                          type="button"
-                          onClick={() => setPaymentStatusFilter(st)}
-                          className={`px-3 py-1 text-xs font-medium rounded-lg border cursor-pointer ${
-                            paymentStatusFilter === st
-                              ? `${theme.primaryBg} text-white border-transparent`
-                              : 'bg-white border-zinc-200 text-zinc-700'
-                          }`}
-                        >
-                          {st === 'all' ? 'All Orders' : st}
-                        </button>
-                      ))}
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div className="p-3.5 bg-[#F8F7F4] border border-zinc-200 rounded-xl">
+                        <span className="text-[11px] text-zinc-500 block">
+                          {lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் வசூல்' : 'Distributor Paid'}
+                        </span>
+                        <span className="text-base font-bold font-mono tabular-nums text-zinc-900 mt-0.5 block">
+                          ₹{tally.distPaidRevenue.toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                      <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-xl">
+                        <span className="text-[11px] text-amber-800 block">
+                          {lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் கடன் நிலுவை' : 'Distributor Credit Due'}
+                        </span>
+                        <span className="text-base font-bold font-mono tabular-nums text-amber-800 mt-0.5 block">
+                          ₹{tally.distPendingCredit.toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                      <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl">
+                        <span className="text-[11px] text-emerald-800 block">
+                          {lang === 'ta' ? 'கஸ்டமர் Cash / UPI வசூல்' : 'Customer Cash / UPI Paid'}
+                        </span>
+                        <span className="text-base font-bold font-mono tabular-nums text-emerald-800 mt-0.5 block">
+                          ₹{tally.custPaidRevenue.toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                      <div className="p-3.5 bg-[#F8F7F4] border border-zinc-200 rounded-xl">
+                        <span className="text-[11px] text-zinc-500 block">
+                          {lang === 'ta' ? 'கஸ்டமர் COD / நெட்வொர்க் நிலுவை' : 'Customer COD Pending'}
+                        </span>
+                        <span className="text-base font-bold font-mono tabular-nums text-zinc-900 mt-0.5 block">
+                          ₹{tally.custPendingCash.toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            { id: 'all', label: lang === 'ta' ? 'அனைத்து பிரிவுகள்' : 'All Channels' },
+                            { id: 'distributor', label: lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் (Credit/B2B)' : 'Distributor Wholesale' },
+                            { id: 'customer', label: lang === 'ta' ? 'நேரடி கஸ்டமர் (Cash/UPI)' : 'Direct Customer' },
+                            { id: 'network', label: lang === 'ta' ? 'சப்-டிஸ்ட் & கடைகள்' : 'Sub-Dist & Shop' },
+                          ] as const
+                        ).map((ch) => (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={() => setPaymentChannelFilter(ch.id)}
+                            className={`px-3 py-1 text-xs font-medium rounded-lg border cursor-pointer ${
+                              paymentChannelFilter === ch.id
+                                ? `${theme.primaryBg} text-white border-transparent`
+                                : 'bg-white border-zinc-200 text-zinc-700'
+                            }`}
+                          >
+                            {ch.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex gap-1.5">
+                        {(['all', 'Pending', 'Paid'] as const).map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => setPaymentStatusFilter(st)}
+                            className={`px-3 py-1 text-xs font-medium rounded-lg border cursor-pointer ${
+                              paymentStatusFilter === st
+                                ? 'bg-zinc-900 text-white border-transparent'
+                                : 'bg-white border-zinc-200 text-zinc-700'
+                            }`}
+                          >
+                            {st === 'all' ? 'All Status' : st}
+                          </button>
+                        ))}
+                      </div>
                     </div>
 
                     <div className="overflow-x-auto">
@@ -2725,7 +2989,7 @@ export function SuperAdminPanel({
                         <thead>
                           <tr className="border-b border-zinc-200 text-zinc-500">
                             <th className="py-2 font-medium">Order #</th>
-                            <th className="py-2 font-medium">Buyer & Mode</th>
+                            <th className="py-2 font-medium">Channel, Buyer & Mode</th>
                             <th className="py-2 font-medium">UTR / Ref</th>
                             <th className="py-2 font-medium text-right">Amount ₹</th>
                             <th className="py-2 font-medium text-right">Verify</th>
@@ -2734,6 +2998,17 @@ export function SuperAdminPanel({
                         <tbody className="divide-y divide-zinc-100">
                           {store.orders
                             .filter((o) =>
+                              paymentChannelFilter === 'distributor'
+                                ? o.channel === 'manufacturer_to_distributor'
+                                : paymentChannelFilter === 'customer'
+                                  ? o.channel === 'manufacturer_to_customer'
+                                  : paymentChannelFilter === 'network'
+                                    ? o.channel === 'distributor_to_subdistributor' ||
+                                      o.channel === 'subdistributor_to_customer' ||
+                                      o.channel === 'distributor_to_customer'
+                                    : true
+                            )
+                            .filter((o) =>
                               paymentStatusFilter === 'all' ? true : o.paymentStatus === paymentStatusFilter
                             )
                             .map((ord) => (
@@ -2741,7 +3016,14 @@ export function SuperAdminPanel({
                                 <td className="py-2.5 font-mono font-bold">#{ord.orderNumber}</td>
                                 <td className="py-2.5">
                                   <span className="font-medium text-zinc-900 block">{ord.buyerName}</span>
-                                  <span className="text-[11px] text-zinc-500">{ord.paymentMethod}</span>
+                                  <span className="text-[11px] text-zinc-500">
+                                    {ord.channel === 'manufacturer_to_distributor'
+                                      ? 'Distributor Wholesale'
+                                      : ord.channel === 'manufacturer_to_customer'
+                                        ? 'Direct Customer'
+                                        : 'Sub-Dist / Shop'}{' '}
+                                    · {ord.paymentMethod}
+                                  </span>
                                 </td>
                                 <td className="py-2.5 font-mono text-[11px]">
                                   {ord.paymentStatus === 'Paid' ? (
@@ -3175,7 +3457,7 @@ export function SuperAdminPanel({
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div className="p-4 bg-[#F8F7F4] border border-zinc-200 rounded-xl">
                       <span className="text-xs text-zinc-500 block">{t.distributorSalesLabel}</span>
                       <span className="text-xl font-bold font-mono tabular-nums text-amber-800 block mt-1">
@@ -3195,6 +3477,17 @@ export function SuperAdminPanel({
                       </span>
                     </div>
                     <div className="p-4 bg-[#F8F7F4] border border-zinc-200 rounded-xl">
+                      <span className="text-xs text-zinc-500 block">
+                        {lang === 'ta' ? 'சப்-டிஸ்ட்ரிபியூட்டர் & கடை நெட்வொர்க்' : 'Sub-Distributor & Shop Volume'}
+                      </span>
+                      <span className="text-xl font-bold font-mono tabular-nums text-indigo-800 block mt-1">
+                        ₹{tally.distSecondaryRevenue.toLocaleString('en-IN')}
+                      </span>
+                      <span className="text-xs text-zinc-500 font-mono">
+                        {tally.distSecondaryOrders.length} network orders
+                      </span>
+                    </div>
+                    <div className="p-4 bg-[#F8F7F4] border border-zinc-200 rounded-xl">
                       <span className="text-xs text-zinc-500 block">Combined Manufacturer Revenue</span>
                       <span className="text-xl font-bold font-mono tabular-nums text-zinc-900 block mt-1">
                         ₹{tally.totalMfgSales.toLocaleString('en-IN')}
@@ -3204,6 +3497,46 @@ export function SuperAdminPanel({
                       </span>
                     </div>
                   </div>
+
+                  {tally.monthlyRevenueLedger.length > 0 && (
+                    <div className="p-4 bg-[#F8F7F4] border border-zinc-200 rounded-xl space-y-3">
+                      <h4 className="text-sm font-semibold text-zinc-900">
+                        {lang === 'ta' ? 'மாதாந்திர வருமான அறிக்கை' : 'Month-Wise Segregated Revenue Summary'}
+                      </h4>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="border-b border-zinc-200 text-zinc-500">
+                              <th className="py-2 font-medium">Month</th>
+                              <th className="py-2 font-medium text-right">Distributor Wholesale ₹</th>
+                              <th className="py-2 font-medium text-right">Direct Customer Retail ₹</th>
+                              <th className="py-2 font-medium text-right">Sub-Dist Network ₹</th>
+                              <th className="py-2 font-medium text-right">Mfg Gross Margin ₹</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-zinc-200/70">
+                            {tally.monthlyRevenueLedger.map((row) => (
+                              <tr key={row.month}>
+                                <td className="py-2 font-mono font-bold text-zinc-900">{row.month}</td>
+                                <td className="py-2 text-right font-mono tabular-nums text-amber-800 font-semibold">
+                                  ₹{row.distWholesale.toLocaleString('en-IN')}
+                                </td>
+                                <td className="py-2 text-right font-mono tabular-nums text-emerald-800 font-semibold">
+                                  ₹{row.custRetail.toLocaleString('en-IN')}
+                                </td>
+                                <td className="py-2 text-right font-mono tabular-nums text-indigo-800">
+                                  ₹{row.subDistNetwork.toLocaleString('en-IN')}
+                                </td>
+                                <td className="py-2 text-right font-mono tabular-nums font-bold text-zinc-900">
+                                  ₹{row.mfgMargin.toLocaleString('en-IN')}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-xs">

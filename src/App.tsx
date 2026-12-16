@@ -835,7 +835,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen w-full overflow-x-hidden flex flex-col bg-[#F8F7F4] text-zinc-900">
+    <div className="min-h-screen w-full overflow-x-clip flex flex-col bg-[#F8F7F4] text-zinc-900">
       {/* Live Selectable App Theme Top Accent Strip */}
       <div className={`h-1.5 w-full ${theme.topStrip} transition-colors no-print`} />
 
@@ -858,8 +858,8 @@ export default function App() {
             />
           </a>
 
-          {/* Zone 2: Portal Nav Links (Desktop wide screens; compact role bar shown below xl) */}
-          <nav className="hidden xl:flex items-center justify-center gap-x-4 gap-y-1 text-[13px] font-medium text-zinc-600 min-w-0 flex-wrap">
+          {/* Zone 2: Portal Nav Links (Ultra-wide screens; clean compact role bar shown below 2xl) */}
+          <nav className="hidden 2xl:flex items-center justify-center gap-x-4 gap-y-1 text-[13px] font-medium text-zinc-600 min-w-0 flex-wrap">
             <button
               type="button"
               onClick={() => setRole('customer')}
@@ -919,7 +919,7 @@ export default function App() {
       <div className={`w-full ${theme.softBg} border-b ${theme.softBorder} transition-colors no-print`}>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 max-w-full">
-            <div className="flex xl:hidden items-center gap-1 p-1 bg-white rounded-lg border border-zinc-200 flex-wrap max-w-full">
+            <div className="flex 2xl:hidden items-center gap-1 p-1 bg-white rounded-lg border border-zinc-200 flex-wrap max-w-full">
               {(
                 [
                   { id: 'customer', label: lang === 'ta' ? 'கஸ்டமர்' : 'Customer' },

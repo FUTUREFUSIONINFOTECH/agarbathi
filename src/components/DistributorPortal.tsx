@@ -363,6 +363,7 @@ export function DistributorPortal({
   const [paymentRefDrafts, setPaymentRefDrafts] = useState<Record<string, string>>({});
 
   // Order Tracking & Invoice Modal
+  const [orderBookTab, setOrderBookTab] = useState<'factory_purchases' | 'subdist_orders'>('factory_purchases');
   const [orderTrackInput, setOrderTrackInput] = useState('');
   const [trackedOrderNumber, setTrackedOrderNumber] = useState<number | null>(null);
   const [invoiceModalOrder, setInvoiceModalOrder] = useState<Order | null>(null);
@@ -535,9 +536,73 @@ export function DistributorPortal({
       };
     });
 
+    const factoryPaidAmount = factoryPurchases
+      .filter((o) => o.paymentStatus === 'Paid')
+      .reduce((s, o) => s + o.totalAmount, 0);
+    const subDistCollectedAmount = mySubDistSales
+      .filter((o) => o.paymentStatus === 'Paid')
+      .reduce((s, o) => s + o.totalAmount, 0);
+
+    const monthMap: Record<
+      string,
+      {
+        monthKey: string;
+        factoryPurchased: number;
+        factoryOrders: number;
+        subDistSupplied: number;
+        subDistOrders: number;
+        netMargin: number;
+      }
+    > = {};
+    const ensureMonth = (iso: string) => {
+      const monthKey = (iso || '').slice(0, 7) || '2026-12';
+      if (!monthMap[monthKey]) {
+        monthMap[monthKey] = {
+          monthKey,
+          factoryPurchased: 0,
+          factoryOrders: 0,
+          subDistSupplied: 0,
+          subDistOrders: 0,
+          netMargin: 0,
+        };
+      }
+      return monthMap[monthKey];
+    };
+    factoryPurchases.forEach((o) => {
+      const m = ensureMonth(o.createdAt);
+      m.factoryPurchased += o.totalAmount;
+      m.factoryOrders += 1;
+    });
+    mySubDistSales.forEach((o) => {
+      const m = ensureMonth(o.createdAt);
+      m.subDistSupplied += o.totalAmount;
+      m.subDistOrders += 1;
+      m.netMargin += Math.max(0, o.totalAmount - o.totalCost);
+    });
+    const monthlyLedger = Object.values(monthMap).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+
+    const subDistCreditSummary = mySubDistributors.map((sd) => {
+      const sdName = sd.businessName || sd.name;
+      const sdOrders = mySubDistSales.filter((o) => o.buyerId === sd.id || o.buyerName === sdName);
+      const billed = sdOrders.reduce((s, o) => s + o.totalAmount, 0);
+      const paid = sdOrders.filter((o) => o.paymentStatus === 'Paid').reduce((s, o) => s + o.totalAmount, 0);
+      const due = billed - paid;
+      return {
+        id: sd.id,
+        businessName: sdName,
+        city: sd.city,
+        status: sd.verificationStatus,
+        ordersCount: sdOrders.length,
+        billed,
+        paid,
+        due,
+      };
+    });
+
     return {
       factoryPurchases,
       totalStockPurchased,
+      factoryPaidAmount,
       factoryPendingOrders,
       factoryPendingAmount,
       totalDiscountsSaved,
@@ -547,10 +612,13 @@ export function DistributorPortal({
       pendingCreditOrders,
       pendingCreditAmount,
       subDistRevenue,
+      subDistCollectedAmount,
       subDistProfit,
       totalRevenueBrought,
       skuInventory,
       allDistributorStats,
+      monthlyLedger,
+      subDistCreditSummary,
     };
   }, [orders, activeDist, activeDistId, distributors, activeProducts, mySubDistributors, users]);
 
@@ -599,25 +667,39 @@ export function DistributorPortal({
   const saleEstProfit = Math.max(0, saleTotal - saleEstCost);
 
   const filteredFactoryOrders = useMemo(() => {
-    const q = orderTrackInput.trim().replace('#', '');
+    const q = orderTrackInput.trim().replace('#', '').toLowerCase();
     if (!q) return distAnalytics.factoryPurchases;
     return distAnalytics.factoryPurchases.filter(
       (o) =>
         String(o.orderNumber).includes(q) ||
-        (o.trackingCode || '').toLowerCase().includes(q.toLowerCase())
+        (o.trackingCode || '').toLowerCase().includes(q)
     );
   }, [distAnalytics.factoryPurchases, orderTrackInput]);
+
+  const filteredSubDistOrders = useMemo(() => {
+    const q = orderTrackInput.trim().replace('#', '').toLowerCase();
+    if (!q) return distAnalytics.mySubDistSales;
+    return distAnalytics.mySubDistSales.filter(
+      (o) =>
+        String(o.orderNumber).includes(q) ||
+        o.buyerName.toLowerCase().includes(q) ||
+        (o.trackingCode || '').toLowerCase().includes(q)
+    );
+  }, [distAnalytics.mySubDistSales, orderTrackInput]);
 
   const trackedFactoryOrder = useMemo(() => {
     if (trackedOrderNumber !== null) {
       return (
         distAnalytics.factoryPurchases.find((o) => o.orderNumber === trackedOrderNumber) ||
+        distAnalytics.mySubDistSales.find((o) => o.orderNumber === trackedOrderNumber) ||
         orders.find((o) => o.orderNumber === trackedOrderNumber) ||
         null
       );
     }
-    return distAnalytics.factoryPurchases[0] || null;
-  }, [trackedOrderNumber, distAnalytics.factoryPurchases, orders]);
+    return orderBookTab === 'subdist_orders'
+      ? distAnalytics.mySubDistSales[0] || null
+      : distAnalytics.factoryPurchases[0] || null;
+  }, [trackedOrderNumber, orderBookTab, distAnalytics.factoryPurchases, distAnalytics.mySubDistSales, orders]);
 
   const filteredPaymentOrders = useMemo(() => {
     return distAnalytics.allPaymentOrders.filter((o) => {
@@ -641,11 +723,28 @@ export function DistributorPortal({
       targetView: DistPage;
     }[] = [];
 
+    distAnalytics.mySubDistSales
+      .filter((o) => o.status !== 'home_delivered')
+      .slice(0, 3)
+      .forEach((ord) => {
+        list.push({
+          id: `dist-subord-${ord.id}-${ord.status}`,
+          title:
+            lang === 'ta'
+              ? `சப்-டிஸ்ட்ரிபியூட்டர் ஆர்டர் #${ord.orderNumber} · ${ord.buyerName}`
+              : `Sub-Dist Order #${ord.orderNumber} from ${ord.buyerName}`,
+          subtitle: `₹${ord.totalAmount.toLocaleString('en-IN')} · ${
+            lang === 'ta' ? STAGE_META[ord.status].ta : STAGE_META[ord.status].en
+          }`,
+          targetView: 'orders',
+        });
+      });
+
     distAnalytics.factoryPurchases.slice(0, 3).forEach((ord) => {
       const st = STAGE_META[ord.status];
       list.push({
         id: `dist-ord-${ord.id}-${ord.status}`,
-        title: `Dispatch #${ord.orderNumber} · ${lang === 'ta' ? st.ta : st.en}`,
+        title: `Factory Dispatch #${ord.orderNumber} · ${lang === 'ta' ? st.ta : st.en}`,
         subtitle: `${ord.courierPartner || 'Pooja Freight'} · ₹${ord.totalAmount.toLocaleString('en-IN')}`,
         targetView: 'orders',
       });
@@ -963,8 +1062,9 @@ export function DistributorPortal({
   const handleExportDistCsv = () => {
     const rows = [
       ...distAnalytics.factoryPurchases.map((o) => [
+        (o.createdAt || '').slice(0, 7),
         `#${o.orderNumber}`,
-        'Factory Wholesale Purchase',
+        'Bought from Manufacturer',
         o.sellerName,
         o.totalAmount,
         o.discountAmount || 0,
@@ -973,8 +1073,9 @@ export function DistributorPortal({
         o.status,
       ]),
       ...distAnalytics.mySubDistSales.map((o) => [
+        (o.createdAt || '').slice(0, 7),
         `#${o.orderNumber}`,
-        'Sub-Distributor / Shop Wholesale Sale',
+        'Supplied to Sub-Distributor',
         o.buyerName,
         o.totalAmount,
         o.discountAmount || 0,
@@ -983,7 +1084,7 @@ export function DistributorPortal({
         o.status,
       ]),
     ];
-    const headers = ['Order #', 'Type', 'Party', 'Amount (INR)', 'Discount (INR)', 'Profit (INR)', 'Payment', 'Stage'];
+    const headers = ['Month', 'Order #', 'Channel', 'Party', 'Amount (INR)', 'Discount (INR)', 'Margin (INR)', 'Payment', 'Stage'];
     const csv = [headers.join(','), ...rows.map((r) => r.map((c) => `"${c}"`).join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -1731,9 +1832,32 @@ export function DistributorPortal({
     }
 
     if (mobileTab === 'orders') {
+      const mobileOrderList =
+        orderBookTab === 'subdist_orders' ? filteredSubDistOrders : filteredFactoryOrders;
       return (
         <div className="space-y-3.5">
           {mobileSubHeader(t.distOrdersTab)}
+
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-zinc-100 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setOrderBookTab('factory_purchases')}
+              className={`min-h-[38px] px-2 text-[11px] font-semibold rounded-lg cursor-pointer ${
+                orderBookTab === 'factory_purchases' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
+              }`}
+            >
+              {lang === 'ta' ? 'ஃபேக்டரி கொள்முதல்' : 'From Mfg'} ({distAnalytics.factoryPurchases.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setOrderBookTab('subdist_orders')}
+              className={`min-h-[38px] px-2 text-[11px] font-semibold rounded-lg cursor-pointer ${
+                orderBookTab === 'subdist_orders' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
+              }`}
+            >
+              {lang === 'ta' ? 'சப்-டிஸ்ட் ஆர்டர்கள்' : 'Sub-Dist Orders'} ({distAnalytics.mySubDistSales.length})
+            </button>
+          </div>
 
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
@@ -1742,16 +1866,16 @@ export function DistributorPortal({
                 type="text"
                 value={orderTrackInput}
                 onChange={(e) => setOrderTrackInput(e.target.value)}
-                placeholder={lang === 'ta' ? 'ஆர்டர் # / டிராக்கிங்...' : 'Order # or tracking...'}
+                placeholder={lang === 'ta' ? 'ஆர்டர் # / கடை பெயர்...' : 'Order # or buyer...'}
                 className="w-full h-11 pl-9 pr-3 text-xs font-mono bg-white border border-zinc-200 rounded-xl"
               />
             </div>
             <button
               type="button"
-              onClick={() => setMobileTab('shop')}
+              onClick={() => setMobileTab(orderBookTab === 'subdist_orders' ? 'sales_desk' : 'shop')}
               className={`h-11 px-3.5 text-xs font-semibold text-white rounded-xl cursor-pointer shrink-0 ${theme.primaryBg}`}
             >
-              + {lang === 'ta' ? 'ஆர்டர்' : 'Order'}
+              + {orderBookTab === 'subdist_orders' ? (lang === 'ta' ? 'பில்' : 'Bill') : lang === 'ta' ? 'ஆர்டர்' : 'Order'}
             </button>
           </div>
 
@@ -1761,7 +1885,9 @@ export function DistributorPortal({
                 <div>
                   <span className={`text-xs font-mono font-bold ${theme.primaryText}`}>
                     Order #{trackedFactoryOrder.orderNumber} ·{' '}
-                    {trackedFactoryOrder.trackingCode || `PP-TRK-${trackedFactoryOrder.orderNumber}`}
+                    {trackedFactoryOrder.channel === 'distributor_to_subdistributor'
+                      ? `To ${trackedFactoryOrder.buyerName}`
+                      : `From ${trackedFactoryOrder.sellerName}`}
                   </span>
                   <p className="text-[11px] text-zinc-600 mt-0.5">
                     {trackedFactoryOrder.courierPartner || 'Pooja Freight Logistics'}
@@ -1815,7 +1941,13 @@ export function DistributorPortal({
                     className="flex-1 min-h-[38px] text-xs font-semibold bg-emerald-700 text-white rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <PackageCheck className="w-3.5 h-3.5" />
-                    {lang === 'ta' ? 'பெறப்பட்டது' : 'Mark Received'}
+                    {trackedFactoryOrder.channel === 'distributor_to_subdistributor'
+                      ? lang === 'ta'
+                        ? 'சப்ளை முடிந்தது'
+                        : 'Mark Delivered'
+                      : lang === 'ta'
+                        ? 'பெறப்பட்டது'
+                        : 'Mark Received'}
                   </button>
                 )}
               </div>
@@ -1823,19 +1955,20 @@ export function DistributorPortal({
           )}
 
           <div className="space-y-2.5">
-            {filteredFactoryOrders.length === 0 ? (
+            {mobileOrderList.length === 0 ? (
               <div className="bg-white border border-zinc-200 rounded-2xl p-6 text-center text-xs text-zinc-500">
-                No matching wholesale factory orders found.
+                No orders in this category yet.
               </div>
             ) : (
-              filteredFactoryOrders.map((ord) => {
+              mobileOrderList.map((ord) => {
                 const stage = STAGE_META[ord.status];
+                const isSubOrder = ord.channel === 'distributor_to_subdistributor';
                 return (
                   <div key={ord.id} className="bg-white border border-zinc-200 rounded-2xl p-3.5 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <span className={`text-xs font-mono font-bold ${theme.primaryText}`}>
-                          Order #{ord.orderNumber} · {ord.trackingCode || `PP-TRK-${ord.orderNumber}`}
+                          Order #{ord.orderNumber} · {isSubOrder ? ord.buyerName : ord.sellerName}
                         </span>
                         <p className="text-[11px] text-zinc-500 mt-0.5 line-clamp-2">
                           {ord.items
@@ -1871,14 +2004,47 @@ export function DistributorPortal({
                         <Receipt className="w-3 h-3" />
                         {lang === 'ta' ? 'பில்' : 'Invoice'}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleReorderFactoryOrder(ord)}
-                        className="min-h-[36px] text-[11px] font-semibold border border-zinc-200 rounded-xl flex items-center justify-center gap-1 cursor-pointer"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        {t.reorder}
-                      </button>
+                      {isSubOrder ? (
+                        ord.status !== 'home_delivered' ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateOrderStage(
+                                ord.orderNumber,
+                                ord.status === 'order_placed'
+                                  ? 'packed'
+                                  : ord.status === 'packed' || ord.status === 'manufacturing_qc'
+                                    ? 'out_for_delivery'
+                                    : 'home_delivered'
+                              )
+                            }
+                            className={`min-h-[36px] text-[11px] font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
+                          >
+                            {lang === 'ta' ? 'அனுப்பு' : 'Dispatch'}
+                          </button>
+                        ) : ord.paymentStatus === 'Pending' ? (
+                          <button
+                            type="button"
+                            onClick={() => onMarkOrderPaid(ord.orderNumber, `COL-${ord.orderNumber}`)}
+                            className="min-h-[36px] text-[11px] font-semibold bg-emerald-700 text-white rounded-xl cursor-pointer"
+                          >
+                            Collect
+                          </button>
+                        ) : (
+                          <span className="min-h-[36px] text-[11px] font-semibold text-emerald-700 flex items-center justify-center">
+                            Settled
+                          </span>
+                        )
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleReorderFactoryOrder(ord)}
+                          className="min-h-[36px] text-[11px] font-semibold border border-zinc-200 rounded-xl flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          {t.reorder}
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1890,28 +2056,27 @@ export function DistributorPortal({
     }
 
     if (mobileTab === 'payments') {
-      const totalPaidAmt = distAnalytics.allPaymentOrders
-        .filter((o) => o.paymentStatus === 'Paid')
-        .reduce((s, o) => s + o.totalAmount, 0);
-      const totalPendingAmt = distAnalytics.allPaymentOrders
-        .filter((o) => o.paymentStatus === 'Pending')
-        .reduce((s, o) => s + o.totalAmount, 0);
-
       return (
         <div className="space-y-3.5">
           {mobileSubHeader(t.distPaymentsTab)}
 
           <div className="grid grid-cols-2 gap-2.5">
             <div className="bg-white border border-zinc-200 rounded-2xl p-3">
-              <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'செலுத்தியது' : 'Settled'}</p>
-              <p className="text-base font-bold font-mono tabular-nums text-emerald-700 mt-0.5">
-                ₹{totalPaidAmt.toLocaleString('en-IN')}
+              <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'ஃபேக்டரிக்கு செலுத்தியது' : 'Paid to Mfg'}</p>
+              <p className="text-base font-bold font-mono tabular-nums text-zinc-900 mt-0.5">
+                ₹{distAnalytics.factoryPaidAmount.toLocaleString('en-IN')}
+              </p>
+              <p className="text-[10px] font-mono text-amber-700">
+                Due: ₹{distAnalytics.factoryPendingAmount.toLocaleString('en-IN')}
               </p>
             </div>
-            <div className="bg-white border border-amber-200 rounded-2xl p-3">
-              <p className="text-[11px] text-amber-800">{lang === 'ta' ? 'நிலுவை' : 'Pending Dues'}</p>
-              <p className="text-base font-bold font-mono tabular-nums text-amber-700 mt-0.5">
-                ₹{totalPendingAmt.toLocaleString('en-IN')}
+            <div className="bg-white border border-emerald-200 rounded-2xl p-3">
+              <p className="text-[11px] text-emerald-800">{lang === 'ta' ? 'சப்-டிஸ்ட் வசூல்' : 'Sub-Dist Collected'}</p>
+              <p className="text-base font-bold font-mono tabular-nums text-emerald-700 mt-0.5">
+                ₹{distAnalytics.subDistCollectedAmount.toLocaleString('en-IN')}
+              </p>
+              <p className="text-[10px] font-mono text-amber-700">
+                Due: ₹{distAnalytics.pendingCreditAmount.toLocaleString('en-IN')}
               </p>
             </div>
           </div>
@@ -1920,8 +2085,8 @@ export function DistributorPortal({
             {(
               [
                 { id: 'all', label: 'All' },
-                { id: 'factory', label: 'Factory Buys' },
-                { id: 'outbound', label: 'Collections' },
+                { id: 'factory', label: 'Mfg Invoices' },
+                { id: 'outbound', label: 'Sub-Dist Bills' },
                 { id: 'pending', label: 'Pending' },
               ] as const
             ).map((f) => (
@@ -3205,19 +3370,19 @@ export function DistributorPortal({
         },
         {
           id: 'orders',
-          title: lang === 'ta' ? 'டெலிவரி டிராக்' : 'Track Deliveries',
-          sub: `${distAnalytics.factoryPurchases.length} orders`,
+          title: lang === 'ta' ? 'ஆர்டர் & சப்-டிஸ்ட் டிஸ்பேட்ச்' : 'Mfg & Sub-Dist Orders',
+          sub: `${distAnalytics.factoryPurchases.length} mfg · ${distAnalytics.mySubDistSales.length} sub-dist`,
           icon: Truck,
         },
         {
           id: 'payments',
           title: lang === 'ta' ? 'பேமெண்ட் & GST பில்' : 'Payments & Invoices',
-          sub: `${distAnalytics.allPaymentOrders.length} bills`,
+          sub: `${distAnalytics.allPaymentOrders.length} separated bills`,
           icon: Receipt,
         },
         {
           id: 'sales_desk',
-          title: lang === 'ta' ? 'விற்பனை & பில்லிங்' : 'B2B Sales Desk',
+          title: lang === 'ta' ? 'சப்-டிஸ்ட் பில்லிங்' : 'Sub-Dist Billing Desk',
           sub: `${distAnalytics.allOutboundSales.length} wholesale bills`,
           icon: FileText,
         },
@@ -3229,14 +3394,14 @@ export function DistributorPortal({
         },
         {
           id: 'inventory',
-          title: lang === 'ta' ? 'டிப்போ ஸ்டாக்' : 'Depot Inventory',
+          title: lang === 'ta' ? 'டிப்போ ஸ்டாக் & கடன்' : 'Depot Stock & Credits',
           sub: `${totalDepotStockPacks.toLocaleString('en-IN')} packs`,
           icon: Boxes,
         },
         {
           id: 'reports',
-          title: lang === 'ta' ? 'விற்பனை ரிப்போர்ட்' : 'B2B Sales Reports',
-          sub: lang === 'ta' ? 'லாபம் & CSV' : 'Margin & CSV',
+          title: lang === 'ta' ? 'மாதாந்திர ரிப்போர்ட்' : 'Monthly & Channel Reports',
+          sub: lang === 'ta' ? 'லாபம் & CSV' : 'Month-wise & CSV',
           icon: BarChart3,
         },
       ];
@@ -3265,52 +3430,69 @@ export function DistributorPortal({
                 onClick={() => setDistPage('sales_desk')}
                 className="px-4 py-2 text-xs font-semibold bg-white/15 hover:bg-white/25 rounded-xl cursor-pointer transition-colors"
               >
-                {lang === 'ta' ? 'புதிய விற்பனை பில்' : 'Create Sale Bill'}
+                {lang === 'ta' ? 'சப்-டிஸ்ட் பில் போடு' : 'Bill Sub-Distributor'}
               </button>
               <button
                 type="button"
                 onClick={() => setDistPage('shop')}
                 className="px-4 py-2 text-xs font-semibold bg-white text-zinc-900 rounded-xl cursor-pointer hover:bg-zinc-100 transition-colors"
               >
-                {lang === 'ta' ? 'பல்க் ஆர்டர் செய்க' : 'New Bulk Order'}
+                {lang === 'ta' ? 'பல்க் ஆர்டர் செய்க' : 'Order from Mfg'}
               </button>
             </div>
           </div>
 
-          {/* 4-Column Tabular KPI Strip */}
+          {/* 4-Column Separated Tabular KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <button
+              type="button"
+              onClick={() => {
+                setOrderBookTab('factory_purchases');
+                setDistPage('orders');
+              }}
+              className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
+            >
+              <span className="text-xs text-zinc-500 block">
+                {lang === 'ta' ? 'மேனுபேக்சரர் கொள்முதல்' : 'Bought from Manufacturer'}
+              </span>
+              <span className="text-xl font-bold font-mono tabular-nums text-zinc-900 mt-1.5 block">
+                ₹{distAnalytics.totalStockPurchased.toLocaleString('en-IN')}
+              </span>
+              <span className="text-[11px] font-mono text-zinc-500">
+                {distAnalytics.factoryPurchases.length} orders · Due ₹{distAnalytics.factoryPendingAmount.toLocaleString('en-IN')}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOrderBookTab('subdist_orders');
+                setDistPage('orders');
+              }}
+              className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
+            >
+              <span className="text-xs text-zinc-500 block">
+                {lang === 'ta' ? 'சப்-டிஸ்ட் விற்பனை' : 'Supplied to Sub-Distributors'}
+              </span>
+              <span className={`text-xl font-bold font-mono tabular-nums mt-1.5 block ${theme.primaryText}`}>
+                ₹{distAnalytics.subDistRevenue.toLocaleString('en-IN')}
+              </span>
+              <span className="text-[11px] font-mono text-zinc-500">
+                {distAnalytics.mySubDistSales.length} orders · Due ₹{distAnalytics.pendingCreditAmount.toLocaleString('en-IN')}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setDistPage('reports')}
               className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
             >
-              <span className="text-xs text-zinc-500 block">{t.distRevenueBrought}</span>
-              <span className={`text-xl font-bold font-mono tabular-nums mt-1.5 block ${theme.primaryText}`}>
-                ₹{distAnalytics.totalRevenueBrought.toLocaleString('en-IN')}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setDistPage('orders')}
-              className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
-            >
               <span className="text-xs text-zinc-500 block">
-                {lang === 'ta' ? 'தொழிற்சாலை ஆர்டர்கள்' : 'Factory Bulk Orders'}
+                {lang === 'ta' ? 'விநியோக நிகர லாபம்' : 'Wholesale Margin Earned'}
               </span>
-              <span className="text-xl font-bold font-mono tabular-nums text-zinc-900 mt-1.5 block">
-                {distAnalytics.factoryPurchases.length}
+              <span className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1.5 block">
+                ₹{distAnalytics.subDistProfit.toLocaleString('en-IN')}
               </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setDistPage('payments')}
-              className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
-            >
-              <span className="text-xs text-zinc-500 block">
-                {lang === 'ta' ? 'நிலுவை கிரெடிட்' : 'Pending Dues'}
-              </span>
-              <span className="text-xl font-bold font-mono tabular-nums text-amber-700 mt-1.5 block">
-                ₹{(distAnalytics.factoryPendingAmount + distAnalytics.pendingCreditAmount).toLocaleString('en-IN')}
+              <span className="text-[11px] font-mono text-zinc-500">
+                Saved ₹{distAnalytics.totalDiscountsSaved.toLocaleString('en-IN')}
               </span>
             </button>
             <button
@@ -3323,6 +3505,9 @@ export function DistributorPortal({
               </span>
               <span className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1.5 block">
                 {totalDepotStockPacks.toLocaleString('en-IN')}
+              </span>
+              <span className="text-[11px] font-mono text-zinc-500">
+                {approvedSubDists.length} active shops
               </span>
             </button>
           </div>
@@ -3678,6 +3863,9 @@ export function DistributorPortal({
     }
 
     if (distPage === 'orders') {
+      const desktopOrderList =
+        orderBookTab === 'subdist_orders' ? filteredSubDistOrders : filteredFactoryOrders;
+
       return (
         <div className="bg-white border border-zinc-200 rounded-2xl p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-4">
@@ -3688,8 +3876,8 @@ export function DistributorPortal({
               </h2>
               <p className="text-xs text-zinc-500 mt-0.5">
                 {lang === 'ta'
-                  ? 'ஃபேக்டரி ஹோல்சேல் சரக்கு ஆர்டர்களை டிராக் செய்யவும், இன்வாய்ஸ் பதிவிறக்கவும்.'
-                  : 'Track bulk shipments from factory to warehouse, download wholesale invoices, and confirm receipt.'}
+                  ? 'மேனுபேக்சரரிடமிருந்து வாங்கிய ஆர்டர்கள் & சப்-டிஸ்ட்ரிபியூட்டர்களுக்கு அனுப்பும் ஆர்டர்கள் தனித்தனியாக.'
+                  : 'Strictly separated: Track purchases from Manufacturer separately from incoming Sub-Distributor dispatch orders.'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -3699,18 +3887,48 @@ export function DistributorPortal({
                   type="text"
                   value={orderTrackInput}
                   onChange={(e) => setOrderTrackInput(e.target.value)}
-                  placeholder={lang === 'ta' ? 'ஆர்டர் # / டிராக்கிங்...' : 'Order # or tracking...'}
+                  placeholder={lang === 'ta' ? 'ஆர்டர் # / கடை...' : 'Order # or buyer...'}
                   className="pl-8 pr-3 py-1.5 text-xs font-mono border border-zinc-300 rounded-xl w-44"
                 />
               </div>
               <button
                 type="button"
-                onClick={() => setDistPage('shop')}
+                onClick={() => setDistPage(orderBookTab === 'subdist_orders' ? 'sales_desk' : 'shop')}
                 className={`px-3.5 py-2 text-xs font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
               >
-                + {lang === 'ta' ? 'புதிய ஆர்டர்' : 'New Bulk Order'}
+                +{' '}
+                {orderBookTab === 'subdist_orders'
+                  ? lang === 'ta'
+                    ? 'புதிய சப்-டிஸ்ட் பில்'
+                    : 'New Sub-Dist Bill'
+                  : lang === 'ta'
+                    ? 'புதிய ஆர்டர்'
+                    : 'New Bulk Order'}
               </button>
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 p-1.5 bg-zinc-100 rounded-xl w-fit">
+            <button
+              type="button"
+              onClick={() => setOrderBookTab('factory_purchases')}
+              className={`px-4 py-2 text-xs font-semibold rounded-lg cursor-pointer ${
+                orderBookTab === 'factory_purchases' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
+              }`}
+            >
+              {lang === 'ta' ? 'மேனுபேக்சரரிடமிருந்து வாங்கியவை' : 'Bought from Manufacturer'} (
+              {distAnalytics.factoryPurchases.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setOrderBookTab('subdist_orders')}
+              className={`px-4 py-2 text-xs font-semibold rounded-lg cursor-pointer ${
+                orderBookTab === 'subdist_orders' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
+              }`}
+            >
+              {lang === 'ta' ? 'சப்-டிஸ்ட்ரிபியூட்டர்கள் ஆர்டர்கள்' : 'Orders from Sub-Distributors'} (
+              {distAnalytics.mySubDistSales.length})
+            </button>
           </div>
 
           {trackedFactoryOrder && (
@@ -3719,7 +3937,10 @@ export function DistributorPortal({
                 <div>
                   <span className={`text-xs font-mono font-bold ${theme.primaryText}`}>
                     Order #{trackedFactoryOrder.orderNumber} ·{' '}
-                    {trackedFactoryOrder.trackingCode || `PP-TRK-${trackedFactoryOrder.orderNumber}`}
+                    {trackedFactoryOrder.channel === 'distributor_to_subdistributor'
+                      ? `To ${trackedFactoryOrder.buyerName}`
+                      : `From ${trackedFactoryOrder.sellerName}`}{' '}
+                    · {trackedFactoryOrder.trackingCode || `PP-TRK-${trackedFactoryOrder.orderNumber}`}
                   </span>
                   <p className="text-xs text-zinc-600 mt-0.5">
                     {trackedFactoryOrder.courierPartner || 'Pooja Freight Logistics'}
@@ -3744,7 +3965,13 @@ export function DistributorPortal({
                       className="px-2.5 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg flex items-center gap-1 cursor-pointer"
                     >
                       <PackageCheck className="w-3.5 h-3.5" />
-                      {lang === 'ta' ? 'ஸ்டாக் பெறப்பட்டது' : 'Mark Received'}
+                      {trackedFactoryOrder.channel === 'distributor_to_subdistributor'
+                        ? lang === 'ta'
+                          ? 'கடையில் டெலிவரி ஆனது'
+                          : 'Mark Shop Delivered'
+                        : lang === 'ta'
+                          ? 'ஸ்டாக் பெறப்பட்டது'
+                          : 'Mark Received'}
                     </button>
                   )}
                 </div>
@@ -3778,18 +4005,20 @@ export function DistributorPortal({
             </div>
           )}
 
-          {filteredFactoryOrders.length === 0 ? (
-            <p className="text-sm text-zinc-500 py-8 text-center">No matching wholesale factory orders found.</p>
+          {desktopOrderList.length === 0 ? (
+            <p className="text-sm text-zinc-500 py-8 text-center">No matching orders found in this ledger.</p>
           ) : (
             <div className="space-y-3">
-              {filteredFactoryOrders.map((ord) => {
+              {desktopOrderList.map((ord) => {
                 const stage = STAGE_META[ord.status];
+                const isSubOrder = ord.channel === 'distributor_to_subdistributor';
                 return (
                   <div key={ord.id} className="border border-zinc-200 rounded-xl p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <span className={`text-sm font-mono font-bold ${theme.primaryText}`}>
-                          Order #{ord.orderNumber} · {ord.trackingCode || `PP-TRK-${ord.orderNumber}`}
+                          Order #{ord.orderNumber} · {isSubOrder ? ord.buyerName : ord.sellerName} ·{' '}
+                          {ord.trackingCode || `PP-TRK-${ord.orderNumber}`}
                         </span>
                         <p className="text-xs text-zinc-500 mt-0.5">
                           {ord.items
@@ -3798,7 +4027,7 @@ export function DistributorPortal({
                         </p>
                         {ord.discountAmount && ord.discountAmount > 0 && (
                           <p className="text-[11px] text-emerald-700 font-medium mt-0.5">
-                            Saved ₹{ord.discountAmount.toLocaleString('en-IN')} ({ord.couponCode})
+                            Discount ₹{ord.discountAmount.toLocaleString('en-IN')} ({ord.couponCode || 'Trade'})
                           </p>
                         )}
                       </div>
@@ -3821,14 +4050,56 @@ export function DistributorPortal({
                           <Receipt className="w-3 h-3" />
                           {lang === 'ta' ? 'இன்வாய்ஸ்' : 'Invoice'}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleReorderFactoryOrder(ord)}
-                          className="px-2.5 py-1.5 text-xs font-medium border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center gap-1 cursor-pointer"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          {t.reorder}
-                        </button>
+                        {isSubOrder ? (
+                          <>
+                            {ord.status !== 'home_delivered' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateOrderStage(
+                                    ord.orderNumber,
+                                    ord.status === 'order_placed'
+                                      ? 'packed'
+                                      : ord.status === 'packed' || ord.status === 'manufacturing_qc'
+                                        ? 'out_for_delivery'
+                                        : 'home_delivered'
+                                  )
+                                }
+                                className={`px-2.5 py-1.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                              >
+                                {ord.status === 'order_placed'
+                                  ? lang === 'ta'
+                                    ? 'பேக் செய்'
+                                    : 'Pack Stock'
+                                  : ord.status === 'packed' || ord.status === 'manufacturing_qc'
+                                    ? lang === 'ta'
+                                      ? 'டெலிவரிக்கு அனுப்பு'
+                                      : 'Dispatch Van'
+                                    : lang === 'ta'
+                                      ? 'டெலிவரி முடி'
+                                      : 'Mark Delivered'}
+                              </button>
+                            )}
+                            {ord.paymentStatus === 'Pending' && (
+                              <button
+                                type="button"
+                                onClick={() => onMarkOrderPaid(ord.orderNumber, `COL-${ord.orderNumber}`)}
+                                className="px-2.5 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg cursor-pointer"
+                              >
+                                {lang === 'ta' ? 'பணம் வசூல்' : 'Mark Paid'}
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleReorderFactoryOrder(ord)}
+                            className="px-2.5 py-1.5 text-xs font-medium border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center gap-1 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            {t.reorder}
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -3848,32 +4119,39 @@ export function DistributorPortal({
     }
 
     if (distPage === 'payments') {
-      const totalPaidAmt = distAnalytics.allPaymentOrders
-        .filter((o) => o.paymentStatus === 'Paid')
-        .reduce((s, o) => s + o.totalAmount, 0);
-      const totalPendingAmt = distAnalytics.allPaymentOrders
-        .filter((o) => o.paymentStatus === 'Pending')
-        .reduce((s, o) => s + o.totalAmount, 0);
-
       return (
         <div className="space-y-4">
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-zinc-200 rounded-2xl p-4">
-              <p className="text-xs text-zinc-500">{lang === 'ta' ? 'செலுத்தப்பட்ட / வசூலான தொகை' : 'Settled Payments'}</p>
-              <p className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
-                ₹{totalPaidAmt.toLocaleString('en-IN')}
+              <p className="text-xs text-zinc-500">
+                {lang === 'ta' ? 'மேனுபேக்சரருக்கு செலுத்தியது' : 'Paid to Manufacturer'}
+              </p>
+              <p className="text-xl font-bold font-mono tabular-nums text-zinc-900 mt-1">
+                ₹{distAnalytics.factoryPaidAmount.toLocaleString('en-IN')}
               </p>
             </div>
             <div className="bg-white border border-amber-200 rounded-2xl p-4">
-              <p className="text-xs text-amber-800">{lang === 'ta' ? 'நிலுவையில் உள்ள கடன்/பில்' : 'Pending Credit / Dues'}</p>
+              <p className="text-xs text-amber-800">
+                {lang === 'ta' ? 'மேனுபேக்சரருக்கு நிலுவை' : 'Payable to Manufacturer'}
+              </p>
               <p className="text-xl font-bold font-mono tabular-nums text-amber-700 mt-1">
-                ₹{totalPendingAmt.toLocaleString('en-IN')}
+                ₹{distAnalytics.factoryPendingAmount.toLocaleString('en-IN')}
               </p>
             </div>
-            <div className="bg-white border border-zinc-200 rounded-2xl p-4">
-              <p className="text-xs text-zinc-500">{lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் தள்ளுபடி சேமிப்பு' : 'Wholesale Discounts Saved'}</p>
+            <div className="bg-white border border-emerald-200 rounded-2xl p-4">
+              <p className="text-xs text-emerald-800">
+                {lang === 'ta' ? 'சப்-டிஸ்ட்டிடம் வசூல்' : 'Collected from Sub-Dists'}
+              </p>
+              <p className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
+                ₹{distAnalytics.subDistCollectedAmount.toLocaleString('en-IN')}
+              </p>
+            </div>
+            <div className="bg-white border border-indigo-200 rounded-2xl p-4">
+              <p className="text-xs text-indigo-800">
+                {lang === 'ta' ? 'சப்-டிஸ்ட் கடன் நிலுவை' : 'Receivable from Sub-Dists'}
+              </p>
               <p className={`text-xl font-bold font-mono tabular-nums mt-1 ${theme.primaryText}`}>
-                ₹{distAnalytics.totalDiscountsSaved.toLocaleString('en-IN')}
+                ₹{distAnalytics.pendingCreditAmount.toLocaleString('en-IN')}
               </p>
             </div>
           </div>
@@ -3884,17 +4162,20 @@ export function DistributorPortal({
                 <h2 className="text-base font-semibold text-zinc-900 font-display">{t.distPaymentsTab}</h2>
                 <p className="text-xs text-zinc-500 mt-0.5">
                   {lang === 'ta'
-                    ? 'அனைத்து ஹோல்சேல் மற்றும் விற்பனை பேமெண்ட் வரலாறு + GST இன்வாய்ஸ் பதிவிறக்கம்.'
-                    : 'Complete payment history across Factory Purchases & Buyer Sales, plus downloadable GST wholesale invoices.'}
+                    ? 'மேனுபேக்சரர் பர்சேஸ் இன்வாய்ஸ்கள் & சப்-டிஸ்ட்ரிபியூட்டர் சேல்ஸ் இன்வாய்ஸ்கள் தனித்தனியாக.'
+                    : 'Separated Manufacturer Purchase Invoices (Payables) and Sub-Distributor Sales Invoices (Receivables).'}
                 </p>
               </div>
               <div className="flex flex-wrap gap-1 p-1 bg-zinc-100 rounded-xl">
                 {(
                   [
-                    { id: 'all', label: 'All' },
-                    { id: 'factory', label: 'Factory Buys' },
-                    { id: 'outbound', label: 'Buyer Collections' },
-                    { id: 'pending', label: 'Pending' },
+                    { id: 'all', label: `All (${distAnalytics.allPaymentOrders.length})` },
+                    { id: 'factory', label: `Manufacturer Purchases (${distAnalytics.factoryPurchases.length})` },
+                    { id: 'outbound', label: `Sub-Distributor Invoices (${distAnalytics.mySubDistSales.length})` },
+                    {
+                      id: 'pending',
+                      label: `Pending (${distAnalytics.factoryPendingOrders.length + distAnalytics.pendingCreditOrders.length})`,
+                    },
                   ] as const
                 ).map((f) => (
                   <button
@@ -3923,7 +4204,9 @@ export function DistributorPortal({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={`font-mono font-bold ${theme.primaryText}`}>#{ord.orderNumber}</span>
                         <span className="font-semibold text-zinc-900">
-                          {isFactory ? 'Factory Purchase' : `Sale to ${ord.buyerName}`}
+                          {isFactory
+                            ? `Purchase from ${ord.sellerName}`
+                            : `Sub-Dist Sale to ${ord.buyerName}`}
                         </span>
                         <span
                           className={`text-[11px] font-semibold ${
@@ -3934,7 +4217,7 @@ export function DistributorPortal({
                         </span>
                       </div>
                       <p className="text-[11px] text-zinc-500 font-mono">
-                        {ord.paymentMethod}
+                        {isFactory ? 'Manufacturer Payable' : 'Sub-Distributor Receivable'} · {ord.paymentMethod}
                         {ord.paymentRef ? ` · Ref: ${ord.paymentRef}` : ''} ·{' '}
                         {new Date(ord.createdAt).toLocaleDateString('en-IN')}
                       </p>
@@ -3965,7 +4248,7 @@ export function DistributorPortal({
                             }
                             className="px-2.5 py-1 text-[11px] font-semibold bg-emerald-700 text-white rounded-lg cursor-pointer"
                           >
-                            {isFactory ? 'Pay Due' : 'Collect'}
+                            {isFactory ? 'Pay Mfg' : 'Collect Due'}
                           </button>
                         </div>
                       )}
@@ -3975,7 +4258,7 @@ export function DistributorPortal({
                         className="px-2.5 py-1 text-[11px] font-semibold border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center gap-1 cursor-pointer"
                       >
                         <Download className="w-3 h-3" />
-                        Invoice
+                        {isFactory ? 'Mfg Invoice' : 'Sub-Dist Invoice'}
                       </button>
                     </div>
                   </div>
@@ -4452,8 +4735,8 @@ export function DistributorPortal({
               </h2>
               <p className="text-xs text-zinc-500 mt-0.5">
                 {lang === 'ta'
-                  ? 'குறைவான கையிருப்பு உள்ள பொருட்களை MOQ அளவில் உடனே ஆர்டர் செய்யலாம்.'
-                  : 'Live stock on hand calculated from Factory Wholesale orders minus Sales Desk invoices.'}
+                  ? 'மேனுபேக்சரர் கொள்முதல் - சப்-டிஸ்ட்ரிபியூட்டர் விற்பனை = கிடைக்கும் குடோன் கையிருப்பு.'
+                  : 'Live stock on hand calculated from Manufacturer Purchases minus Sub-Distributor Dispatches.'}
               </p>
             </div>
 
@@ -4462,9 +4745,9 @@ export function DistributorPortal({
                 <thead>
                   <tr className="border-b border-zinc-200 text-zinc-500">
                     <th className="py-2 font-medium">Product</th>
-                    <th className="py-2 font-medium text-right">Bought</th>
-                    <th className="py-2 font-medium text-right">Sold</th>
-                    <th className="py-2 font-medium text-right">On Hand</th>
+                    <th className="py-2 font-medium text-right">Bought (Mfg)</th>
+                    <th className="py-2 font-medium text-right">Supplied (Sub-Dist)</th>
+                    <th className="py-2 font-medium text-right">Depot Stock</th>
                     <th className="py-2 font-medium text-right">Restock</th>
                   </tr>
                 </thead>
@@ -4508,22 +4791,56 @@ export function DistributorPortal({
             </div>
           </div>
 
-          <div className="bg-white border border-zinc-200 rounded-2xl p-6 space-y-3">
+          <div className="bg-white border border-zinc-200 rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-zinc-900 font-display">
-                {lang === 'ta' ? 'கடன் வசூல் கணக்கு (Credit 15 Days)' : 'Pending Buyer Credit Ledger'}
+                {lang === 'ta' ? 'சப்-டிஸ்ட்ரிபியூட்டர் கடன் & கணக்கு விவரம்' : 'Sub-Distributor Stock & Credit Ledger'}
               </h3>
               <span className="text-sm font-mono font-bold text-amber-700">
-                Due: ₹{distAnalytics.pendingCreditAmount.toLocaleString('en-IN')}
+                Total Credit Due: ₹{distAnalytics.pendingCreditAmount.toLocaleString('en-IN')}
               </span>
             </div>
 
-            {distAnalytics.pendingCreditOrders.length === 0 ? (
-              <p className="text-xs text-emerald-700 font-medium py-2">
-                {lang === 'ta' ? 'அனைத்து கடன் பில்களும் வசூலிக்கப்பட்டுவிட்டன!' : 'All buyer invoices are settled!'}
-              </p>
-            ) : (
-              <div className="space-y-2">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-zinc-200 text-zinc-500">
+                    <th className="py-2 font-medium">Sub-Distributor / Shop</th>
+                    <th className="py-2 font-medium text-right">Orders</th>
+                    <th className="py-2 font-medium text-right">Total Supplied ₹</th>
+                    <th className="py-2 font-medium text-right">Paid ₹</th>
+                    <th className="py-2 font-medium text-right">Credit Due ₹</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100">
+                  {distAnalytics.subDistCreditSummary.map((row) => (
+                    <tr key={row.id}>
+                      <td className="py-2 pr-2 font-medium text-zinc-900">
+                        {row.businessName}{' '}
+                        <span className="text-[11px] text-zinc-500 font-normal">· {row.city}</span>
+                      </td>
+                      <td className="py-2 text-right font-mono tabular-nums">{row.ordersCount}</td>
+                      <td className="py-2 text-right font-mono tabular-nums">
+                        ₹{row.billed.toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-2 text-right font-mono tabular-nums text-emerald-700">
+                        ₹{row.paid.toLocaleString('en-IN')}
+                      </td>
+                      <td
+                        className={`py-2 text-right font-mono tabular-nums font-bold ${
+                          row.due > 0 ? 'text-amber-700' : 'text-zinc-500'
+                        }`}
+                      >
+                        ₹{row.due.toLocaleString('en-IN')}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {distAnalytics.pendingCreditOrders.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-zinc-100">
                 {distAnalytics.pendingCreditOrders.map((ord) => (
                   <div
                     key={ord.id}
@@ -4544,7 +4861,7 @@ export function DistributorPortal({
                         onClick={() => onMarkOrderPaid(ord.orderNumber, `COL-${ord.orderNumber}`)}
                         className="px-2.5 py-1 text-[11px] font-semibold bg-emerald-700 text-white rounded-lg cursor-pointer"
                       >
-                        {lang === 'ta' ? 'பணம் பெற்றது' : 'Mark Paid'}
+                        {lang === 'ta' ? 'பணம் பெற்றது' : 'Collect'}
                       </button>
                     </div>
                   </div>
@@ -4569,8 +4886,8 @@ export function DistributorPortal({
               </h2>
               <p className="text-xs text-zinc-500 mt-0.5">
                 {lang === 'ta'
-                  ? 'தொழிற்சாலை ஹோல்சேல் கொள்முதல், சப்-டிஸ்ட்ரிபியூட்டர் / கடை விற்பனை மற்றும் நிகர லாப ரிப்போர்ட்.'
-                  : 'Complete distributor revenue, factory wholesale purchases, sub-distributor/shop sales margins, and discount savings report.'}
+                  ? 'மேனுபேக்சரர் கொள்முதல் vs சப்-டிஸ்ட்ரிபியூட்டர் விற்பனை — மாதாந்திர & தனித்தனி ரிப்போர்ட்.'
+                  : 'Separated monthly & channel breakdown of Manufacturer Wholesale Purchases vs Sub-Distributor Sales.'}
               </p>
             </div>
             <div className="flex items-center gap-2 no-print">
@@ -4594,19 +4911,26 @@ export function DistributorPortal({
           </div>
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className={`rounded-xl p-4 text-white bg-gradient-to-br ${theme.gradientHero}`}>
-              <p className="text-[11px] opacity-90">{lang === 'ta' ? 'மொத்த வியாபாரம்' : 'Total Revenue Brought'}</p>
-              <p className="text-xl font-bold font-mono tabular-nums mt-1">
-                ₹{distAnalytics.totalRevenueBrought.toLocaleString('en-IN')}
-              </p>
-            </div>
             <div className="bg-[#F8F7F4] border border-zinc-200 rounded-xl p-4">
-              <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'ஃபேக்டரி கொள்முதல்' : 'Factory Purchases'}</p>
+              <p className="text-[11px] text-zinc-500">
+                {lang === 'ta' ? 'மேனுபேக்சரரிடம் வாங்கியது' : 'Bought from Manufacturer'}
+              </p>
               <p className="text-xl font-bold font-mono tabular-nums text-zinc-900 mt-1">
                 ₹{distAnalytics.totalStockPurchased.toLocaleString('en-IN')}
               </p>
               <p className="text-[10px] text-zinc-500 font-mono">
-                {distAnalytics.factoryPurchases.length} orders
+                {distAnalytics.factoryPurchases.length} orders · Due ₹{distAnalytics.factoryPendingAmount.toLocaleString('en-IN')}
+              </p>
+            </div>
+            <div className={`rounded-xl p-4 text-white bg-gradient-to-br ${theme.gradientHero}`}>
+              <p className="text-[11px] opacity-90">
+                {lang === 'ta' ? 'சப்-டிஸ்ட்டுக்கு விற்றது' : 'Supplied to Sub-Distributors'}
+              </p>
+              <p className="text-xl font-bold font-mono tabular-nums mt-1">
+                ₹{distAnalytics.subDistRevenue.toLocaleString('en-IN')}
+              </p>
+              <p className="text-[10px] opacity-85 font-mono">
+                {distAnalytics.mySubDistSales.length} orders · Due ₹{distAnalytics.pendingCreditAmount.toLocaleString('en-IN')}
               </p>
             </div>
             <div className="bg-[#F8F7F4] border border-zinc-200 rounded-xl p-4">
@@ -4615,7 +4939,7 @@ export function DistributorPortal({
                 ₹{totalMargin.toLocaleString('en-IN')}
               </p>
               <p className="text-[10px] text-zinc-500 font-mono">
-                {distAnalytics.allOutboundSales.length} sales
+                {approvedSubDists.length} approved shops
               </p>
             </div>
             <div className="bg-[#F8F7F4] border border-zinc-200 rounded-xl p-4">
@@ -4629,11 +4953,11 @@ export function DistributorPortal({
 
           <div className="space-y-2.5 pt-2">
             <h3 className="text-xs font-semibold text-zinc-700 uppercase tracking-wide">
-              {lang === 'ta' ? 'விற்பனை & கொள்முதல் பிரிவு' : 'Channel Revenue Breakdown'}
+              {lang === 'ta' ? 'கொள்முதல் vs சப்-டிஸ்ட்ரிபியூட்டர் விற்பனை' : 'Separated Channel Volume'}
             </h3>
             {[
               {
-                label: lang === 'ta' ? 'ஃபேக்டரி ஹோல்சேல் கொள்முதல்' : 'Factory Wholesale Purchases',
+                label: lang === 'ta' ? 'மேனுபேக்சரர் ஹோல்சேல் கொள்முதல்' : 'Manufacturer Wholesale Purchases',
                 val: distAnalytics.totalStockPurchased,
                 bar: 'bg-amber-600',
               },
@@ -4658,15 +4982,53 @@ export function DistributorPortal({
             ))}
           </div>
 
+          <div className="space-y-2 pt-2">
+            <h3 className="text-xs font-semibold text-zinc-700 uppercase tracking-wide">
+              {lang === 'ta' ? 'மாதாந்திர கணக்கு (Month-Wise Ledger)' : 'Month-Wise Purchases vs Sub-Distributor Sales'}
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-zinc-200 text-zinc-500">
+                    <th className="py-2 font-medium">Month</th>
+                    <th className="py-2 font-medium text-right">Mfg Orders</th>
+                    <th className="py-2 font-medium text-right">Bought (Mfg) ₹</th>
+                    <th className="py-2 font-medium text-right">Sub-Dist Orders</th>
+                    <th className="py-2 font-medium text-right">Supplied (Sub-Dist) ₹</th>
+                    <th className="py-2 font-medium text-right">Margin ₹</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100">
+                  {distAnalytics.monthlyLedger.map((m) => (
+                    <tr key={m.monthKey}>
+                      <td className="py-2 font-mono font-semibold text-zinc-900">{m.monthKey}</td>
+                      <td className="py-2 text-right font-mono tabular-nums">{m.factoryOrders}</td>
+                      <td className="py-2 text-right font-mono tabular-nums">
+                        ₹{m.factoryPurchased.toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-2 text-right font-mono tabular-nums">{m.subDistOrders}</td>
+                      <td className={`py-2 text-right font-mono tabular-nums font-semibold ${theme.primaryText}`}>
+                        ₹{m.subDistSupplied.toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-2 text-right font-mono tabular-nums font-bold text-emerald-700">
+                        ₹{m.netMargin.toLocaleString('en-IN')}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <div className="overflow-x-auto pt-2">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-zinc-200 text-zinc-500">
                   <th className="py-2 font-medium">Distributor</th>
                   <th className="py-2 font-medium text-right">Shops</th>
-                  <th className="py-2 font-medium text-right">Factory ₹</th>
+                  <th className="py-2 font-medium text-right">Mfg Purchases ₹</th>
                   <th className="py-2 font-medium text-right">Sub-Dist Sales ₹</th>
-                  <th className="py-2 font-medium text-right">Total Brought ₹</th>
+                  <th className="py-2 font-medium text-right">Combined ₹</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100">
