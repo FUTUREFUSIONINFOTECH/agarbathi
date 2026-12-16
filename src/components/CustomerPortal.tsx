@@ -1,0 +1,2081 @@
+import { useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronRight,
+  CreditCard,
+  Grid,
+  Heart,
+  Home,
+  LogIn,
+  MapPin,
+  Minus,
+  Package,
+  Plus,
+  Printer,
+  RotateCcw,
+  Search,
+  ShoppingBag,
+  Tag,
+  Trash2,
+  Truck,
+  User,
+  Wallet,
+  X,
+} from 'lucide-react';
+import type { Language, Order, Product, UserAccount, ViewMode } from '../types.ts';
+import type { AppTheme } from '../themes.ts';
+import { COPY } from '../i18n.ts';
+import { ProductVisual } from './ProductVisual.tsx';
+
+interface CustomerPortalProps {
+  products: Product[];
+  users: UserAccount[];
+  orders: Order[];
+  lang: Language;
+  viewMode: ViewMode;
+  theme: AppTheme;
+  onPlaceOrder: (payload: {
+    channel: 'manufacturer_to_customer';
+    buyerRole: 'customer';
+    buyerId: string;
+    buyerName: string;
+    buyerPhone: string;
+    deliveryAddress: string;
+    sellerName: string;
+    pricingTier: 'retail';
+    items: { productId: string; qty: number }[];
+    paymentMethod: 'UPI' | 'Cash on Delivery';
+    couponCode?: string;
+    discountAmount?: number;
+  }) => Promise<Order | null>;
+  onRegisterUser: (payload: {
+    name: string;
+    phone: string;
+    email: string;
+    city: string;
+    address: string;
+    password?: string;
+    role: 'customer';
+    source?: 'self' | 'super_admin';
+  }) => Promise<{ user?: UserAccount; error?: string }>;
+  onLoginUser: (payload: {
+    identifier?: string;
+    password?: string;
+    role: 'customer';
+    demoQuickLogin?: boolean;
+    userId?: string;
+  }) => Promise<{ user?: UserAccount; token?: string; error?: string; message?: string }>;
+  onUpdateUser: (
+    id: string,
+    payload: Partial<Pick<UserAccount, 'name' | 'phone' | 'email' | 'city' | 'address'>>
+  ) => Promise<UserAccount | null>;
+  cartOpen: boolean;
+  setCartOpen: (open: boolean) => void;
+  cart: Record<string, number>;
+  setCart: React.Dispatch<React.SetStateAction<Record<string, number>>>;
+}
+
+type ScentCategory = 'all' | 'woody' | 'floral' | 'resin' | 'wishlist';
+type SortBy = 'featured' | 'price_asc' | 'price_desc';
+type StorePage = 'home' | 'categories' | 'orders' | 'profile';
+type MobileTab = 'home' | 'categories' | 'orders' | 'cart' | 'profile';
+
+function classifyScent(product: Product): 'woody' | 'floral' | 'resin' {
+  const txt = `${product.nameEn} ${product.scentEn}`.toLowerCase();
+  if (txt.includes('sandal') || txt.includes('nag champa')) return 'woody';
+  if (txt.includes('sambrani') || txt.includes('loban')) return 'resin';
+  return 'floral';
+}
+
+const STAGE_LABELS: Record<Order['status'], { ta: string; en: string; pct: number }> = {
+  order_placed: { ta: 'ஆர்டர் உறுதிசெய்யப்பட்டது', en: 'Order Confirmed', pct: 20 },
+  manufacturing_qc: { ta: 'தயாரிப்பு & தரச் சோதனை', en: 'Manufacturing & QC', pct: 40 },
+  packed: { ta: 'பேக்கிங் முடிந்தது', en: 'Packed & Sealed', pct: 65 },
+  out_for_delivery: { ta: 'டெலிவரிக்கு அனுப்பப்பட்டது', en: 'Out for Delivery', pct: 85 },
+  home_delivered: { ta: 'வீட்டிற்கு டெலிவரி செய்யப்பட்டது', en: 'Home Delivered', pct: 100 },
+};
+
+function computeCouponDiscount(code: string, subtotal: number): { valid: boolean; amount: number; label: string } {
+  const normalized = code.trim().toUpperCase();
+  if (!normalized) return { valid: false, amount: 0, label: '' };
+  if (normalized === 'KAVERI10') {
+    return { valid: true, amount: Math.round(subtotal * 0.1), label: '10% OFF (KAVERI10)' };
+  }
+  if (normalized === 'FESTIVE50' && subtotal >= 250) {
+    return { valid: true, amount: 50, label: '₹50 OFF (FESTIVE50)' };
+  }
+  return { valid: false, amount: 0, label: '' };
+}
+
+export function CustomerPortal({
+  products,
+  users,
+  orders,
+  lang,
+  viewMode,
+  theme,
+  onPlaceOrder,
+  onRegisterUser,
+  onLoginUser,
+  onUpdateUser,
+  cartOpen,
+  setCartOpen,
+  cart,
+  setCart,
+}: CustomerPortalProps) {
+  const t = COPY[lang];
+  const customers = users.filter((u) => u.role === 'customer');
+
+  const [activeCustomerId, setActiveCustomerId] = useState<string>(customers[0]?.id || 'cust-1');
+  const [, setSessionToken] = useState<string | null>(null);
+  const activeCustomer = customers.find((c) => c.id === activeCustomerId) || customers[0];
+
+  const [storePage, setStorePage] = useState<StorePage>('home');
+  const [mobileTab, setMobileTab] = useState<MobileTab>('home');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [category, setCategory] = useState<ScentCategory>('all');
+  const [sortBy, setSortBy] = useState<SortBy>('featured');
+  const [wishlist, setWishlist] = useState<Record<string, boolean>>({});
+  const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
+
+  // Order Tracking Logic State
+  const [trackInput, setTrackInput] = useState('');
+  const [trackedOrderNumber, setTrackedOrderNumber] = useState<number | null>(null);
+  const [trackNotFound, setTrackNotFound] = useState(false);
+
+  // Coupon & Checkout State
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState('');
+  const [couponError, setCouponError] = useState(false);
+
+  // Editable Profile State
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profileDraft, setProfileDraft] = useState({ name: '', phone: '', city: '', address: '' });
+  const [profileSavedMsg, setProfileSavedMsg] = useState(false);
+
+  // Auth Modal (Sign In / Sign Up with Super Admin Verification)
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [signUpForm, setSignUpForm] = useState({
+    name: '',
+    phone: '',
+    email: '',
+    city: '',
+    address: '',
+    password: '',
+  });
+  const [signInPhone, setSignInPhone] = useState('');
+  const [signInPassword, setSignInPassword] = useState('');
+  const [authStatusMsg, setAuthStatusMsg] = useState<{
+    type: 'error' | 'pending' | 'success';
+    text: string;
+  } | null>(null);
+
+  // Payment Details State
+  const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'Card' | 'Cash on Delivery'>('UPI');
+  const [upiId, setUpiId] = useState('karthik@okaxis');
+  const [cardLast4, setCardLast4] = useState('4821');
+  const [placingOrder, setPlacingOrder] = useState(false);
+  const [lastOrderBanner, setLastOrderBanner] = useState<number | null>(null);
+
+  const activeProducts = products.filter((p) => p.active);
+
+  const filteredProducts = useMemo(() => {
+    const list = activeProducts.filter((p) => {
+      const matchesCat =
+        category === 'all'
+          ? true
+          : category === 'wishlist'
+            ? !!wishlist[p.id]
+            : classifyScent(p) === category;
+      const q = searchQuery.trim().toLowerCase();
+      const matchesQ =
+        !q ||
+        p.nameEn.toLowerCase().includes(q) ||
+        p.nameTa.toLowerCase().includes(q) ||
+        p.scentEn.toLowerCase().includes(q);
+      return matchesCat && matchesQ;
+    });
+    if (sortBy === 'price_asc') return [...list].sort((a, b) => a.retailPrice - b.retailPrice);
+    if (sortBy === 'price_desc') return [...list].sort((a, b) => b.retailPrice - a.retailPrice);
+    return list;
+  }, [activeProducts, category, searchQuery, sortBy, wishlist]);
+
+  const cartItems = Object.entries(cart)
+    .map(([productId, qty]) => {
+      const prod = activeProducts.find((p) => p.id === productId);
+      if (!prod || qty <= 0) return null;
+      return { product: prod, qty, lineTotal: prod.retailPrice * qty };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+
+  const cartSubtotal = cartItems.reduce((s, i) => s + i.lineTotal, 0);
+  const couponInfo = computeCouponDiscount(appliedCoupon, cartSubtotal);
+  const cartTotal = Math.max(0, cartSubtotal - couponInfo.amount);
+  const cartCount = cartItems.reduce((s, i) => s + i.qty, 0);
+
+  const customerOrders = orders.filter(
+    (o) =>
+      (o.channel === 'manufacturer_to_customer' || o.channel === 'distributor_to_customer') &&
+      (o.buyerId === activeCustomerId || o.buyerName === activeCustomer?.name)
+  );
+
+  // Tracked Order Lookup (supports tracking any order #100+ across customer orders or store orders)
+  const trackedOrder = useMemo(() => {
+    const targetNo = trackedOrderNumber ?? customerOrders[0]?.orderNumber ?? null;
+    if (targetNo === null) return null;
+    return orders.find((o) => o.orderNumber === targetNo) || null;
+  }, [trackedOrderNumber, customerOrders, orders]);
+
+  const handleTrackSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = Number(trackInput.replace(/[^0-9]/g, ''));
+    if (!cleaned) return;
+    const found = orders.find((o) => o.orderNumber === cleaned);
+    if (found) {
+      setTrackedOrderNumber(found.orderNumber);
+      setTrackNotFound(false);
+    } else {
+      setTrackNotFound(true);
+    }
+  };
+
+  const handleApplyCoupon = () => {
+    const res = computeCouponDiscount(couponInput, cartSubtotal);
+    if (res.valid) {
+      setAppliedCoupon(couponInput.trim().toUpperCase());
+      setCouponError(false);
+    } else {
+      setCouponError(true);
+    }
+  };
+
+  const handleAddToCart = (productId: string) => {
+    setCart((prev) => ({ ...prev, [productId]: (prev[productId] || 0) + 1 }));
+  };
+
+  const handleReorder = (order: Order) => {
+    setCart((prev) => {
+      const next = { ...prev };
+      for (const item of order.items) {
+        next[item.productId] = (next[item.productId] || 0) + item.qty;
+      }
+      return next;
+    });
+    if (viewMode === 'mobile') {
+      setMobileTab('cart');
+    } else {
+      setCartOpen(true);
+    }
+  };
+
+  const updateCartQty = (productId: string, delta: number) => {
+    setCart((prev) => {
+      const next = (prev[productId] || 0) + delta;
+      if (next <= 0) {
+        const copy = { ...prev };
+        delete copy[productId];
+        return copy;
+      }
+      return { ...prev, [productId]: next };
+    });
+  };
+
+  const handleSignUpSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!signUpForm.name.trim() || !signUpForm.phone.trim() || signUpForm.password.trim().length < 4) {
+      setAuthStatusMsg({
+        type: 'error',
+        text:
+          lang === 'ta'
+            ? 'பெயர், மொபைல் எண் மற்றும் குறைந்தது 4 எழுத்து கடவுச்சொல் அவசியம்.'
+            : 'Name, phone, and a password (min 4 chars) are required.',
+      });
+      return;
+    }
+    const rawPassword = signUpForm.password;
+    const res = await onRegisterUser({ ...signUpForm, role: 'customer', source: 'self' });
+    if (res.error) {
+      setAuthStatusMsg({ type: 'error', text: res.error });
+      return;
+    }
+    if (res.user) {
+      const loginRes = await onLoginUser({
+        identifier: res.user.phone,
+        password: rawPassword,
+        role: 'customer',
+      });
+      setActiveCustomerId(loginRes.user?.id || res.user.id);
+      if (loginRes.token) {
+        setSessionToken(loginRes.token);
+      }
+      setSignUpForm({ name: '', phone: '', email: '', city: '', address: '', password: '' });
+      setAuthStatusMsg(null);
+      setAuthModalOpen(false);
+    }
+  };
+
+  const handleSignInSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthStatusMsg(null);
+    const res = await onLoginUser({
+      identifier: signInPhone,
+      password: signInPassword,
+      role: 'customer',
+    });
+    if (res.user && res.token) {
+      setActiveCustomerId(res.user.id);
+      setSessionToken(res.token);
+      setSignInPassword('');
+      setAuthStatusMsg(null);
+      setAuthModalOpen(false);
+    } else {
+      setAuthStatusMsg({
+        type: 'error',
+        text: res.message || (lang === 'ta' ? 'உள்நுழைவு தோல்வி.' : 'Invalid login details.'),
+      });
+    }
+  };
+
+  const handleQuickDemoSignIn = async (id: string) => {
+    const res = await onLoginUser({ demoQuickLogin: true, userId: id, role: 'customer' });
+    if (res.user && res.token) {
+      setActiveCustomerId(res.user.id);
+      setSessionToken(res.token);
+      setAuthStatusMsg(null);
+      setAuthModalOpen(false);
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeCustomer) return;
+    await onUpdateUser(activeCustomer.id, profileDraft);
+    setEditingProfile(false);
+    setProfileSavedMsg(true);
+    setTimeout(() => setProfileSavedMsg(false), 2500);
+  };
+
+  const handleCheckout = async () => {
+    if (cartItems.length === 0 || !activeCustomer) return;
+    setPlacingOrder(true);
+    const created = await onPlaceOrder({
+      channel: 'manufacturer_to_customer',
+      buyerRole: 'customer',
+      buyerId: activeCustomer.id,
+      buyerName: activeCustomer.name,
+      buyerPhone: activeCustomer.phone,
+      deliveryAddress: activeCustomer.address,
+      sellerName: 'Kaveri Sugandh Manufacturer',
+      pricingTier: 'retail',
+      items: cartItems.map((i) => ({ productId: i.product.id, qty: i.qty })),
+      paymentMethod: paymentMethod === 'Cash on Delivery' ? 'Cash on Delivery' : 'UPI',
+      couponCode: couponInfo.valid ? appliedCoupon : undefined,
+      discountAmount: couponInfo.amount > 0 ? couponInfo.amount : undefined,
+    });
+    setPlacingOrder(false);
+    if (created) {
+      setCart({});
+      setAppliedCoupon('');
+      setCouponInput('');
+      setCartOpen(false);
+      setLastOrderBanner(created.orderNumber);
+      setTrackedOrderNumber(created.orderNumber);
+      if (viewMode === 'mobile') {
+        setMobileTab('orders');
+      } else {
+        setStorePage('orders');
+      }
+    }
+  };
+
+  const wishlistCount = Object.values(wishlist).filter(Boolean).length;
+
+  const categoryCards: { id: ScentCategory; titleTa: string; titleEn: string; subTa: string; subEn: string }[] = [
+    {
+      id: 'all',
+      titleTa: 'அனைத்து ஊதுபத்திகள்',
+      titleEn: 'All Fragrances',
+      subTa: `${activeProducts.length} வகைகள்`,
+      subEn: `${activeProducts.length} blends`,
+    },
+    {
+      id: 'woody',
+      titleTa: 'சந்தனம் & நாகசம்பா',
+      titleEn: 'Sandalwood & Woody',
+      subTa: 'பாரம்பரிய நறுமணம்',
+      subEn: 'Classic sacred wood',
+    },
+    {
+      id: 'floral',
+      titleTa: 'மல்லிகை & ரோஜா மலர்',
+      titleEn: 'Jasmine & Floral',
+      subTa: 'புதிய மலர் மணம்',
+      subEn: 'Fresh blossom notes',
+    },
+    {
+      id: 'resin',
+      titleTa: 'சாம்பிராணி & தசாங்கம்',
+      titleEn: 'Sambrani & Resin',
+      subTa: 'கோவில் தூபம்',
+      subEn: 'Temple dhoop cups',
+    },
+  ];
+
+  // ============================================================================
+  // MOBILE APP VIEW — ONLY THE SMARTPHONE FRAME
+  // ============================================================================
+  if (viewMode === 'mobile') {
+    return (
+      <div className="py-6 px-4 flex justify-center items-start">
+        <div className="w-full max-w-[395px] h-[780px] bg-[#F8F7F4] border-[9px] border-zinc-900 rounded-[44px] shadow-2xl overflow-hidden flex flex-col relative">
+          {/* Mobile Status Bar + App Header */}
+          <div className={`${theme.primaryBg} text-white shrink-0`}>
+            <div className="px-6 pt-2.5 pb-1 flex items-center justify-between text-[11px] font-mono opacity-90">
+              <span>9:41</span>
+              <span className="w-16 h-3.5 bg-zinc-900/40 rounded-full" />
+              <span>5G · 100%</span>
+            </div>
+            <div className="h-12 px-4 flex items-center justify-between gap-2">
+              <span className="font-display font-bold text-base truncate">{t.brand}</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="min-h-[40px] px-2.5 text-[11px] font-semibold bg-white/15 rounded-lg flex items-center gap-1 cursor-pointer"
+                >
+                  <User className="w-3.5 h-3.5" />
+                  <span className="max-w-[70px] truncate">{activeCustomer?.name.split(' ')[0]}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileTab('cart')}
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center relative cursor-pointer"
+                  aria-label="Cart"
+                >
+                  <ShoppingBag className="w-5 h-5" />
+                  {cartCount > 0 && (
+                    <span className="absolute top-1 right-0.5 bg-zinc-900 text-white text-[10px] font-mono tabular-nums px-1.5 rounded-full">
+                      {cartCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Mobile Screen Body */}
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+            {mobileTab === 'home' && (
+              <>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={lang === 'ta' ? 'சந்தனம், மல்லிகை தேடவும்...' : 'Search agarbathi...'}
+                    className="w-full pl-9 pr-3 py-2.5 text-xs bg-white border border-zinc-200 rounded-xl focus:outline-none"
+                  />
+                </div>
+
+                {/* Mobile Hero Card */}
+                <div className={`rounded-2xl overflow-hidden bg-gradient-to-br ${theme.gradientHero} text-white p-4 space-y-2.5`}>
+                  <p className="text-[11px] opacity-90">
+                    {lang === 'ta' ? 'நேரடி தொழிற்சாலை தயாரிப்பு · கோட்: KAVERI10' : 'Direct Factory Craft · Code: KAVERI10'}
+                  </p>
+                  <h2 className="text-base font-bold font-display leading-snug">{t.heroTitle}</h2>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMobileTab('categories')}
+                      className="px-3.5 py-1.5 text-xs font-semibold bg-white text-zinc-900 rounded-lg cursor-pointer"
+                    >
+                      {t.shopNow}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobileTab('orders')}
+                      className="px-3 py-1.5 text-xs font-semibold bg-black/25 text-white rounded-lg flex items-center gap-1 cursor-pointer"
+                    >
+                      <Truck className="w-3.5 h-3.5" />
+                      {t.trackOrder}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Horizontal Categories + Sort */}
+                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                  {categoryCards.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setCategory(c.id)}
+                      className={`px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0 cursor-pointer border ${
+                        category === c.id
+                          ? `${theme.primaryBg} text-white border-transparent`
+                          : 'bg-white text-zinc-700 border-zinc-200'
+                      }`}
+                    >
+                      {lang === 'ta' ? c.titleTa : c.titleEn}
+                    </button>
+                  ))}
+                  {wishlistCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setCategory('wishlist')}
+                      className={`px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0 cursor-pointer border ${
+                        category === 'wishlist'
+                          ? `${theme.primaryBg} text-white border-transparent`
+                          : 'bg-white text-zinc-700 border-zinc-200'
+                      }`}
+                    >
+                      ❤️ ({wishlistCount})
+                    </button>
+                  )}
+                </div>
+
+                {/* 2-Column Mobile Product Grid */}
+                <div className="grid grid-cols-2 gap-3">
+                  {filteredProducts.map((p) => {
+                    const qty = cart[p.id] || 0;
+                    const wished = !!wishlist[p.id];
+                    return (
+                      <div
+                        key={p.id}
+                        className="bg-white border border-zinc-200 rounded-2xl overflow-hidden flex flex-col justify-between"
+                      >
+                        <div
+                          className="relative aspect-[4/3] bg-[#EFECE6] cursor-pointer"
+                          onClick={() => setQuickViewProduct(p)}
+                        >
+                          <ProductVisual image={p.image} alt={p.nameEn} className="w-full h-full" />
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setWishlist((w) => ({ ...w, [p.id]: !w[p.id] }));
+                            }}
+                            className="absolute top-2 right-2 w-7 h-7 rounded-full bg-white/90 flex items-center justify-center cursor-pointer"
+                            aria-label="Wishlist"
+                          >
+                            <Heart
+                              className={`w-3.5 h-3.5 ${wished ? 'fill-rose-600 text-rose-600' : 'text-zinc-500'}`}
+                            />
+                          </button>
+                        </div>
+                        <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
+                          <div>
+                            <p className="text-[10px] text-zinc-500 truncate">{p.packWeight} · 4.9 ★</p>
+                            <h3 className="text-xs font-semibold text-zinc-900 line-clamp-2 leading-snug mt-0.5">
+                              {lang === 'ta' ? p.nameTa : p.nameEn}
+                            </h3>
+                          </div>
+                          <div className="flex items-center justify-between gap-1 pt-1">
+                            <span className={`text-sm font-bold font-mono tabular-nums ${theme.primaryText}`}>
+                              ₹{p.retailPrice}
+                            </span>
+                            {qty > 0 ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => updateCartQty(p.id, -1)}
+                                  className="w-6 h-6 border border-zinc-300 rounded flex items-center justify-center cursor-pointer"
+                                >
+                                  <Minus className="w-3 h-3" />
+                                </button>
+                                <span className="text-xs font-mono font-bold tabular-nums">{qty}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => updateCartQty(p.id, 1)}
+                                  className="w-6 h-6 border border-zinc-300 rounded flex items-center justify-center cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleAddToCart(p.id)}
+                                className={`px-2.5 py-1.5 text-[11px] font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                              >
+                                + {lang === 'ta' ? 'சேர்' : 'Add'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            {mobileTab === 'categories' && (
+              <div className="space-y-3">
+                <h2 className="text-base font-bold font-display text-zinc-900">{t.categories}</h2>
+                <div className="grid grid-cols-1 gap-2.5">
+                  {categoryCards.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setCategory(c.id);
+                        setMobileTab('home');
+                      }}
+                      className={`p-4 rounded-2xl border text-left flex items-center justify-between cursor-pointer ${
+                        category === c.id ? `${theme.softBg} ${theme.softBorder}` : 'bg-white border-zinc-200'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-sm font-semibold text-zinc-900">
+                          {lang === 'ta' ? c.titleTa : c.titleEn}
+                        </p>
+                        <p className="text-xs text-zinc-500 mt-0.5">
+                          {lang === 'ta' ? c.subTa : c.subEn}
+                        </p>
+                      </div>
+                      <ChevronRight className={`w-4 h-4 ${theme.primaryText}`} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {mobileTab === 'orders' && (
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-bold font-display text-zinc-900">{t.myOrders}</h2>
+                  <span className="text-[11px] font-mono text-zinc-500">{customerOrders.length} orders</span>
+                </div>
+
+                {/* Live Order Lookup by Order # */}
+                <form onSubmit={handleTrackSubmit} className="bg-white border border-zinc-200 rounded-2xl p-3 space-y-2">
+                  <label className="text-[11px] font-semibold text-zinc-700 flex items-center gap-1.5">
+                    <Truck className={`w-3.5 h-3.5 ${theme.primaryText}`} />
+                    {t.trackOrder}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={trackInput}
+                      onChange={(e) => setTrackInput(e.target.value)}
+                      placeholder={t.enterOrderNumber}
+                      className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-zinc-300 rounded-lg"
+                    />
+                    <button
+                      type="submit"
+                      className={`px-3 py-1.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                    >
+                      {lang === 'ta' ? 'தேடு' : 'Track'}
+                    </button>
+                  </div>
+                  {trackNotFound && (
+                    <p className="text-[11px] text-rose-600">
+                      {lang === 'ta' ? 'ஆர்டர் எண் கிடைக்கவில்லை.' : 'Order # not found.'}
+                    </p>
+                  )}
+                </form>
+
+                {/* Live Tracking Progress Card */}
+                {trackedOrder && (
+                  <div className="bg-white border border-zinc-200 rounded-2xl p-3.5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className={`text-xs font-mono font-bold ${theme.primaryText}`}>
+                          #{trackedOrder.orderNumber} · {trackedOrder.trackingCode || `KS-TRK-${trackedOrder.orderNumber}`}
+                        </span>
+                        <p className="text-[11px] text-zinc-500 mt-0.5">{trackedOrder.buyerName}</p>
+                      </div>
+                      <span className="text-xs font-mono font-bold tabular-nums text-emerald-700">
+                        {STAGE_LABELS[trackedOrder.status].pct}%
+                      </span>
+                    </div>
+
+                    <div className="h-2 w-full bg-zinc-100 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full ${theme.primaryBg} transition-all duration-300`}
+                        style={{ width: `${STAGE_LABELS[trackedOrder.status].pct}%` }}
+                      />
+                    </div>
+
+                    <div className="space-y-2 pt-1">
+                      {trackedOrder.timeline.map((step) => (
+                        <div key={step.stage} className="flex items-start justify-between gap-2 text-[11px]">
+                          <div className="flex items-center gap-2">
+                            <CheckCircle2
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                step.completed ? 'text-emerald-600' : 'text-zinc-300'
+                              }`}
+                            />
+                            <span className={step.completed ? 'font-medium text-zinc-900' : 'text-zinc-400'}>
+                              {lang === 'ta' ? step.labelTa : step.labelEn}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[10px] text-zinc-400 shrink-0">{step.timestamp}</span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleReorder(trackedOrder)}
+                      className="w-full py-2 text-xs font-semibold border border-zinc-300 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer hover:bg-zinc-50"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      {t.reorder}
+                    </button>
+                  </div>
+                )}
+
+                {/* Customer Order History List */}
+                {customerOrders.map((ord) => (
+                  <div key={ord.id} className="bg-white border border-zinc-200 rounded-2xl p-3.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className={`text-xs font-mono font-bold ${theme.primaryText}`}>
+                        Order #{ord.orderNumber}
+                      </span>
+                      <span className="text-xs font-mono font-bold text-zinc-900 tabular-nums">
+                        ₹{ord.totalAmount.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-600">
+                      {ord.items.map((i) => `${lang === 'ta' ? i.productNameTa : i.productNameEn} × ${i.qty}`).join(', ')}
+                    </p>
+                    <div className="pt-2 border-t border-zinc-100 flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-emerald-700">
+                        {lang === 'ta' ? STAGE_LABELS[ord.status].ta : STAGE_LABELS[ord.status].en}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTrackedOrderNumber(ord.orderNumber)}
+                        className={`font-semibold underline cursor-pointer ${theme.primaryText}`}
+                      >
+                        {t.trackOrder}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {mobileTab === 'cart' && (
+              <div className="space-y-3">
+                <h2 className="text-base font-bold font-display text-zinc-900">{t.cartTitle}</h2>
+                {cartItems.length === 0 ? (
+                  <div className="bg-white border border-zinc-200 rounded-2xl p-6 text-center space-y-3">
+                    <p className="text-xs text-zinc-600">
+                      {lang === 'ta' ? 'கூடை காலியாக உள்ளது.' : 'Your shopping bag is empty.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setMobileTab('home')}
+                      className={`px-4 py-2 text-xs font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
+                    >
+                      {t.shopNow}
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-2">
+                      {cartItems.map(({ product, qty, lineTotal }) => (
+                        <div
+                          key={product.id}
+                          className="bg-white border border-zinc-200 rounded-xl p-3 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-zinc-900 truncate">
+                              {lang === 'ta' ? product.nameTa : product.nameEn}
+                            </p>
+                            <p className="text-[11px] font-mono text-zinc-500 tabular-nums">
+                              ₹{product.retailPrice} × {qty} = ₹{lineTotal}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(product.id, -1)}
+                              className="w-7 h-7 border border-zinc-200 rounded-lg flex items-center justify-center cursor-pointer"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(product.id, 1)}
+                              className="w-7 h-7 border border-zinc-200 rounded-lg flex items-center justify-center cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Promo Coupon Box */}
+                    <div className="bg-white border border-zinc-200 rounded-2xl p-3 space-y-2">
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={couponInput}
+                          onChange={(e) => setCouponInput(e.target.value)}
+                          placeholder="Coupon: KAVERI10"
+                          className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-zinc-300 rounded-lg uppercase"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleApplyCoupon}
+                          className="px-3 py-1.5 text-xs font-semibold bg-zinc-900 text-white rounded-lg cursor-pointer"
+                        >
+                          Apply
+                        </button>
+                      </div>
+                      {couponInfo.valid && (
+                        <p className="text-[11px] text-emerald-700 font-medium">
+                          {couponInfo.label} (-₹{couponInfo.amount})
+                        </p>
+                      )}
+                      {couponError && (
+                        <p className="text-[11px] text-rose-600">Try KAVERI10 or FESTIVE50</p>
+                      )}
+                    </div>
+
+                    <div className="bg-white border border-zinc-200 rounded-2xl p-3.5 space-y-3">
+                      <p className="text-xs font-semibold text-zinc-900">{t.paymentDetails}</p>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(['UPI', 'Card', 'Cash on Delivery'] as const).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setPaymentMethod(m)}
+                            className={`py-2 text-[11px] font-medium rounded-lg border cursor-pointer ${
+                              paymentMethod === m
+                                ? `${theme.primaryBg} text-white border-transparent`
+                                : 'bg-zinc-50 text-zinc-700 border-zinc-200'
+                            }`}
+                          >
+                            {m === 'Cash on Delivery' ? 'COD' : m}
+                          </button>
+                        ))}
+                      </div>
+                      {paymentMethod === 'UPI' && (
+                        <input
+                          type="text"
+                          value={upiId}
+                          onChange={(e) => setUpiId(e.target.value)}
+                          placeholder="UPI ID"
+                          className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-lg"
+                        />
+                      )}
+                      <div className="flex justify-between text-sm font-bold pt-1 border-t border-zinc-100">
+                        <span>Total</span>
+                        <span className="font-mono tabular-nums">₹{cartTotal.toLocaleString('en-IN')}</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={placingOrder}
+                        onClick={handleCheckout}
+                        className={`w-full h-11 text-white text-xs font-semibold rounded-xl cursor-pointer ${theme.primaryBg}`}
+                      >
+                        {placingOrder ? '...' : t.checkout}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {mobileTab === 'profile' && (
+              <div className="space-y-3">
+                <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-sm font-bold text-zinc-900">{activeCustomer?.name}</p>
+                      <p className="text-xs text-zinc-500">{activeCustomer?.phone}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAuthModalOpen(true)}
+                      className={`px-3 py-1.5 text-[11px] font-semibold rounded-lg text-white cursor-pointer ${theme.primaryBg}`}
+                    >
+                      {t.signIn} / {t.signUp}
+                    </button>
+                  </div>
+                  <p className="text-xs text-zinc-600 pt-2 border-t border-zinc-100">
+                    {activeCustomer?.address}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 pt-1 text-center text-xs">
+                    <div className="p-2 bg-zinc-50 rounded-lg">
+                      <span className="font-bold font-mono block">{customerOrders.length}</span>
+                      <span className="text-[10px] text-zinc-500">{t.myOrders}</span>
+                    </div>
+                    <div className="p-2 bg-zinc-50 rounded-lg">
+                      <span className="font-bold font-mono block">{wishlistCount}</span>
+                      <span className="text-[10px] text-zinc-500">Wishlist</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-2">
+                  <p className="text-xs font-semibold text-zinc-900">{t.paymentDetails}</p>
+                  <p className="text-xs text-zinc-600 font-mono">UPI: {upiId}</p>
+                  <p className="text-xs text-zinc-600 font-mono">Card: •••• •••• •••• {cardLast4}</p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 4-Tab E-Commerce Mobile Bottom Navigation */}
+          <div className="h-16 bg-white border-t border-zinc-200 grid grid-cols-4 shrink-0">
+            {[
+              { id: 'home' as const, icon: Home, label: t.home },
+              { id: 'categories' as const, icon: Grid, label: t.categories },
+              { id: 'orders' as const, icon: Package, label: lang === 'ta' ? 'ஆர்டர்' : 'Orders' },
+              { id: 'profile' as const, icon: User, label: t.profile },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const active = mobileTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setMobileTab(tab.id)}
+                  className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer ${
+                    active ? theme.primaryText : 'text-zinc-500'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span className="text-[10px] font-medium mt-0.5 truncate max-w-[64px]">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {authModalOpen && (
+          <CustomerAuthModal
+            lang={lang}
+            theme={theme}
+            authMode={authMode}
+            setAuthMode={(m) => {
+              setAuthMode(m);
+              setAuthStatusMsg(null);
+            }}
+            signInPhone={signInPhone}
+            setSignInPhone={setSignInPhone}
+            signInPassword={signInPassword}
+            setSignInPassword={setSignInPassword}
+            signUpForm={signUpForm}
+            setSignUpForm={setSignUpForm}
+            customers={customers}
+            authStatusMsg={authStatusMsg}
+            onQuickSelect={handleQuickDemoSignIn}
+            onSignIn={handleSignInSubmit}
+            onSignUp={handleSignUpSubmit}
+            onClose={() => setAuthModalOpen(false)}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // E-COMMERCE WEBSITE VIEW (Rendered inside Desktop MonitorFrame)
+  // ============================================================================
+  return (
+    <div className="min-h-full flex flex-col bg-[#F8F7F4]">
+      {/* Authentic E-Commerce Storefront Header inside Monitor */}
+      <div className="bg-white border-b border-zinc-200 sticky top-0 z-30">
+        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
+          <div className="flex items-center gap-8">
+            <button
+              type="button"
+              onClick={() => setStorePage('home')}
+              className={`text-lg font-bold font-display whitespace-nowrap cursor-pointer ${theme.primaryText}`}
+            >
+              {t.brand}
+            </button>
+
+            <nav className="hidden md:flex items-center gap-5 text-xs font-medium text-zinc-600">
+              {(
+                [
+                  { id: 'home', label: t.home },
+                  { id: 'categories', label: t.categories },
+                  { id: 'orders', label: `${t.myOrders} (${customerOrders.length})` },
+                  { id: 'profile', label: t.profile },
+                ] as const
+              ).map((nav) => (
+                <button
+                  key={nav.id}
+                  type="button"
+                  onClick={() => setStorePage(nav.id)}
+                  className={`whitespace-nowrap cursor-pointer transition-colors ${
+                    storePage === nav.id
+                      ? `${theme.primaryText} font-semibold underline underline-offset-4`
+                      : 'hover:text-zinc-900'
+                  }`}
+                >
+                  {nav.label}
+                </button>
+              ))}
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="relative hidden sm:block">
+              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (storePage !== 'home' && storePage !== 'categories') setStorePage('home');
+                }}
+                placeholder={lang === 'ta' ? 'பொருள் தேடவும்...' : 'Search incense...'}
+                className="pl-8 pr-3 py-1.5 text-xs border border-zinc-300 rounded-lg bg-zinc-50 w-44 focus:outline-none focus:bg-white"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-zinc-300 rounded-lg hover:bg-zinc-50 cursor-pointer whitespace-nowrap"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>{activeCustomer ? activeCustomer.name.split(' ')[0] : `${t.signIn} / ${t.signUp}`}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg cursor-pointer whitespace-nowrap ${theme.primaryBg} ${theme.primaryHover}`}
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>
+                {lang === 'ta' ? 'கூடை' : 'Cart'} ({cartCount})
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Storefront Main Content */}
+      <div className="flex-1 max-w-6xl w-full mx-auto px-6 py-8 space-y-10">
+        {lastOrderBanner !== null && (
+          <div className="bg-emerald-50 border border-emerald-300 rounded-xl px-5 py-3 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2 text-xs font-medium text-emerald-900">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+              <span>
+                {lang === 'ta'
+                  ? `ஆர்டர் #${lastOrderBanner} வெற்றிகரமாகப் பதிவு செய்யப்பட்டது.`
+                  : `Order #${lastOrderBanner} confirmed! Live tracking is active below.`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLastOrderBanner(null)}
+              className="text-xs text-emerald-800 hover:underline cursor-pointer"
+            >
+              {lang === 'ta' ? 'மூடு' : 'Dismiss'}
+            </button>
+          </div>
+        )}
+
+        {/* VIEW 1 & 2: HOME & CATEGORIES */}
+        {(storePage === 'home' || storePage === 'categories') && (
+          <>
+            {storePage === 'home' && (
+              <section className={`bg-white border ${theme.softBorder} rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch`}>
+                <div className={`lg:col-span-6 p-8 sm:p-10 flex flex-col justify-between gap-6 ${theme.softBg}`}>
+                  <div className="space-y-3">
+                    <p className={`text-xs font-semibold ${theme.primaryText}`}>
+                      {lang === 'ta'
+                        ? 'நேரடி தொழிற்சாலை தயாரிப்பு · கோட் KAVERI10 (10% தள்ளுபடி)'
+                        : 'Traditional Artisanal Craft · Use KAVERI10 for 10% Off'}
+                    </p>
+                    <h1 className="text-3xl font-bold text-zinc-900 font-display leading-tight text-balance">
+                      {t.heroTitle}
+                    </h1>
+                    <p className="text-sm text-zinc-600 leading-relaxed">{t.heroSubtitle}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setStorePage('categories')}
+                      className={`px-5 py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg} ${theme.primaryHover}`}
+                    >
+                      {t.shopNow}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStorePage('orders')}
+                      className="px-5 py-2.5 text-xs font-semibold bg-white border border-zinc-300 text-zinc-800 rounded-lg hover:bg-zinc-50 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Truck className="w-3.5 h-3.5" />
+                      {t.trackOrder}
+                    </button>
+                  </div>
+                </div>
+                <div className="lg:col-span-6 min-h-[260px] bg-[#EFECE6]">
+                  <img
+                    src="/src/assets/images/hero_agarbathi_craft_1796902681151.jpg"
+                    alt="Kaveri Sugandh Agarbathi Collection"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              </section>
+            )}
+
+            {/* Category Cards Strip */}
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-xl font-semibold text-zinc-900 font-display">{t.categories}</h2>
+                {wishlistCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCategory(category === 'wishlist' ? 'all' : 'wishlist')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border flex items-center gap-1.5 cursor-pointer ${
+                      category === 'wishlist'
+                        ? `${theme.primaryBg} text-white border-transparent`
+                        : 'bg-white border-zinc-200 text-zinc-700'
+                    }`}
+                  >
+                    <Heart className="w-3.5 h-3.5" />
+                    <span>Wishlist ({wishlistCount})</span>
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {categoryCards.map((c) => {
+                  const active = category === c.id;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setCategory(c.id)}
+                      className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+                        active
+                          ? `${theme.primaryBg} text-white border-transparent`
+                          : 'bg-white border-zinc-200 hover:border-zinc-300 text-zinc-900'
+                      }`}
+                    >
+                      <p className="text-sm font-semibold">{lang === 'ta' ? c.titleTa : c.titleEn}</p>
+                      <p className={`text-xs mt-1 ${active ? 'text-white/85' : 'text-zinc-500'}`}>
+                        {lang === 'ta' ? c.subTa : c.subEn}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Product Collection Grid */}
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-xl font-semibold text-zinc-900 font-display">
+                  {lang === 'ta' ? 'நறுமண ஊதுபத்தி தொகுப்பு' : 'Featured Incense Collection'}
+                </h2>
+                <div className="flex items-center gap-3">
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as SortBy)}
+                    className="px-3 py-1.5 text-xs border border-zinc-300 rounded-lg bg-white text-zinc-700 cursor-pointer"
+                  >
+                    <option value="featured">{lang === 'ta' ? 'வரிசை: சிறப்பு' : 'Sort: Featured'}</option>
+                    <option value="price_asc">{lang === 'ta' ? 'விலை: குறைவு → அதிகம்' : 'Price: Low to High'}</option>
+                    <option value="price_desc">{lang === 'ta' ? 'விலை: அதிகம் → குறைவு' : 'Price: High to Low'}</option>
+                  </select>
+                  <span className="text-xs text-zinc-500 font-mono tabular-nums">
+                    {filteredProducts.length} items
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                {filteredProducts.map((product) => {
+                  const inCartQty = cart[product.id] || 0;
+                  const wished = !!wishlist[product.id];
+                  return (
+                    <div
+                      key={product.id}
+                      className="bg-white border border-zinc-200 rounded-xl overflow-hidden flex flex-col justify-between transition-transform duration-150 hover:-translate-y-0.5"
+                    >
+                      <div
+                        className="relative aspect-[4/3] bg-[#EFECE6] cursor-pointer"
+                        onClick={() => setQuickViewProduct(product)}
+                      >
+                        <ProductVisual image={product.image} alt={product.nameEn} className="w-full h-full" />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setWishlist((w) => ({ ...w, [product.id]: !w[product.id] }));
+                          }}
+                          className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/90 flex items-center justify-center shadow-xs cursor-pointer"
+                          aria-label="Save to Wishlist"
+                        >
+                          <Heart
+                            className={`w-4 h-4 ${wished ? 'fill-rose-600 text-rose-600' : 'text-zinc-500'}`}
+                          />
+                        </button>
+                      </div>
+
+                      <div className="p-4 flex-1 flex flex-col justify-between gap-4">
+                        <div className="space-y-1">
+                          <div className="text-xs text-zinc-500 flex items-center gap-1.5">
+                            <span>{product.packWeight}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{product.sticksCount} sticks</span>
+                            <span aria-hidden="true">·</span>
+                            <span>4.9 ★</span>
+                          </div>
+                          <h3
+                            onClick={() => setQuickViewProduct(product)}
+                            className="text-sm font-semibold text-zinc-900 leading-snug cursor-pointer hover:underline"
+                          >
+                            {lang === 'ta' ? product.nameTa : product.nameEn}
+                          </h3>
+                          <p className="text-xs text-zinc-500">
+                            {lang === 'ta' ? product.scentTa : product.scentEn}
+                          </p>
+                        </div>
+
+                        <div className="pt-3 border-t border-zinc-100 flex items-center justify-between gap-2">
+                          <div>
+                            <span className="block text-[11px] text-zinc-500">{t.retailPriceLabel}</span>
+                            <span className={`text-lg font-bold font-mono tabular-nums ${theme.primaryText}`}>
+                              ₹{product.retailPrice}
+                            </span>
+                          </div>
+
+                          {inCartQty > 0 ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => updateCartQty(product.id, -1)}
+                                className="w-8 h-8 flex items-center justify-center border border-zinc-300 rounded-lg cursor-pointer"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="w-6 text-center text-xs font-mono font-bold tabular-nums">
+                                {inCartQty}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateCartQty(product.id, 1)}
+                                className="w-8 h-8 flex items-center justify-center border border-zinc-300 rounded-lg cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleAddToCart(product.id)}
+                              className={`px-3.5 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg} ${theme.primaryHover}`}
+                            >
+                              + {t.addToCart}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </>
+        )}
+
+        {/* VIEW 3: MY ORDERS + LIVE ORDER TRACKING LOGIC */}
+        {storePage === 'orders' && (
+          <section className="space-y-6">
+            {/* Live Order Number Tracker Search Bar */}
+            <div className="bg-white border border-zinc-200 rounded-xl p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-xl font-semibold text-zinc-900 font-display flex items-center gap-2">
+                    <Truck className={`w-5 h-5 ${theme.primaryText}`} />
+                    {t.trackOrder} & {t.myOrders}
+                  </h2>
+                  <p className="text-xs text-zinc-500 mt-1">
+                    {lang === 'ta'
+                      ? 'ஆர்டர் #100 முதல் ஹோம் டெலிவரி வரை நேரடி நிலையை ஆர்டர் எண் மூலம் சரிபார்க்கவும்.'
+                      : 'Enter any Order # (e.g. 100, 102, 104) or click an order below to inspect live delivery tracking.'}
+                  </p>
+                </div>
+
+                <form onSubmit={handleTrackSubmit} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={trackInput}
+                    onChange={(e) => setTrackInput(e.target.value)}
+                    placeholder={t.enterOrderNumber}
+                    className="px-3 py-2 text-xs font-mono border border-zinc-300 rounded-lg bg-zinc-50 w-44"
+                  />
+                  <button
+                    type="submit"
+                    className={`px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg} ${theme.primaryHover}`}
+                  >
+                    {t.trackOrder}
+                  </button>
+                </form>
+              </div>
+
+              {trackNotFound && (
+                <p className="text-xs text-rose-600 font-medium">
+                  {lang === 'ta'
+                    ? 'கொடுக்கப்பட்ட ஆர்டர் எண் கிடைக்கவில்லை. #100 முதல் உள்ள எண்களை முயற்சிக்கவும்.'
+                    : 'Order number not found. Try #100, #102, #104, or your new order number.'}
+                </p>
+              )}
+
+              {trackedOrder && (
+                <div className={`p-5 rounded-xl border ${theme.softBorder} ${theme.softBg} space-y-5`}>
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <div className="flex items-center gap-2 text-xs text-zinc-600 font-mono">
+                        <span className={`font-bold text-sm ${theme.primaryText}`}>
+                          Order #{trackedOrder.orderNumber}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{trackedOrder.trackingCode || `KS-TRK-${trackedOrder.orderNumber}`}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>Kaveri Express Logistics</span>
+                      </div>
+                      <p className="text-xs text-zinc-700 mt-1">
+                        {trackedOrder.buyerName} · {trackedOrder.deliveryAddress}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 no-print">
+                      <button
+                        type="button"
+                        onClick={() => handleReorder(trackedOrder)}
+                        className="px-3 py-1.5 text-xs font-semibold bg-white border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {t.reorder}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => window.print()}
+                        className="px-3 py-1.5 text-xs font-semibold bg-white border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        {lang === 'ta' ? 'ரசீது' : 'Invoice'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Visual Progress Bar */}
+                  <div className="space-y-2">
+                    <div className="flex justify-between text-xs font-medium">
+                      <span className="text-zinc-800">
+                        {lang === 'ta'
+                          ? STAGE_LABELS[trackedOrder.status].ta
+                          : STAGE_LABELS[trackedOrder.status].en}
+                      </span>
+                      <span className="font-mono tabular-nums text-zinc-700">
+                        {STAGE_LABELS[trackedOrder.status].pct}% Complete
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full bg-white rounded-full overflow-hidden border border-zinc-200">
+                      <div
+                        className={`h-full ${theme.primaryBg} transition-all duration-300`}
+                        style={{ width: `${STAGE_LABELS[trackedOrder.status].pct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 5-Stage Shipment Timeline */}
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+                    {trackedOrder.timeline.map((step, idx) => (
+                      <div
+                        key={step.stage}
+                        className={`p-3 rounded-lg border text-xs ${
+                          step.completed
+                            ? 'bg-white border-emerald-300 text-zinc-900'
+                            : 'bg-white/60 border-zinc-200 text-zinc-400'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="font-mono text-[10px] font-bold">0{idx + 1}</span>
+                          <CheckCircle2
+                            className={`w-3.5 h-3.5 ${step.completed ? 'text-emerald-600' : 'text-zinc-300'}`}
+                          />
+                        </div>
+                        <p className="font-semibold leading-snug">
+                          {lang === 'ta' ? step.labelTa : step.labelEn}
+                        </p>
+                        <p className="text-[10px] font-mono mt-1">{step.timestamp}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Customer Orders History */}
+            {customerOrders.length === 0 ? (
+              <div className="bg-white border border-zinc-200 rounded-xl p-10 text-center space-y-3">
+                <p className="text-sm text-zinc-600">
+                  {lang === 'ta' ? 'நீங்கள் இன்னும் ஆர்டர் செய்யவில்லை.' : 'You have not placed any orders yet.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setStorePage('home')}
+                  className={`px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                >
+                  {t.shopNow}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {customerOrders.map((ord) => {
+                  const isTracked = trackedOrder?.orderNumber === ord.orderNumber;
+                  return (
+                    <div
+                      key={ord.id}
+                      className={`bg-white border rounded-xl p-5 space-y-3 ${
+                        isTracked ? theme.softBorder : 'border-zinc-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-100 pb-3">
+                        <div>
+                          <span className={`font-mono font-bold text-sm ${theme.primaryText}`}>
+                            Order #{ord.orderNumber}
+                          </span>
+                          <p className="text-xs text-zinc-500 mt-0.5">
+                            {ord.deliveryAddress} · {ord.paymentMethod} ({ord.paymentStatus})
+                            {ord.couponCode ? ` · ${ord.couponCode}` : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <div className="text-right">
+                            <span className="text-base font-bold font-mono tabular-nums text-zinc-900 block">
+                              ₹{ord.totalAmount.toLocaleString('en-IN')}
+                            </span>
+                            <span className="text-xs font-medium text-emerald-700">
+                              {lang === 'ta' ? STAGE_LABELS[ord.status].ta : STAGE_LABELS[ord.status].en}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setTrackedOrderNumber(ord.orderNumber)}
+                            className={`px-3 py-1.5 text-xs font-semibold rounded-lg text-white cursor-pointer ${theme.primaryBg}`}
+                          >
+                            {t.trackOrder}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-600">
+                        <span>
+                          {ord.items
+                            .map((i) => `${lang === 'ta' ? i.productNameTa : i.productNameEn} × ${i.qty}`)
+                            .join(' · ')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleReorder(ord)}
+                          className={`text-xs font-semibold hover:underline cursor-pointer ${theme.primaryText}`}
+                        >
+                          + {t.reorder}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* VIEW 4: CUSTOMER PROFILE & PAYMENT DETAILS */}
+        {storePage === 'profile' && (
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-6 bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between border-b border-zinc-100 pb-4">
+                <div className="flex items-center gap-3">
+                  <div className={`w-11 h-11 rounded-full ${theme.primaryBg} text-white flex items-center justify-center font-bold`}>
+                    {activeCustomer?.name.charAt(0)}
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-zinc-900">{activeCustomer?.name}</h2>
+                    <p className="text-xs text-zinc-500">{activeCustomer?.email}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!activeCustomer) return;
+                      setProfileDraft({
+                        name: activeCustomer.name,
+                        phone: activeCustomer.phone,
+                        city: activeCustomer.city,
+                        address: activeCustomer.address,
+                      });
+                      setEditingProfile((v) => !v);
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold border border-zinc-300 rounded-lg hover:bg-zinc-50 cursor-pointer"
+                  >
+                    {editingProfile ? (lang === 'ta' ? 'ரத்து' : 'Cancel') : lang === 'ta' ? 'திருத்து' : 'Edit'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAuthModalOpen(true)}
+                    className={`px-3 py-1.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                  >
+                    {t.signIn} / {t.signUp}
+                  </button>
+                </div>
+              </div>
+
+              {profileSavedMsg && (
+                <p className="text-xs text-emerald-700 font-medium">
+                  {lang === 'ta' ? 'முகவரி மற்றும் விவரங்கள் சேமிக்கப்பட்டது.' : 'Profile updated successfully.'}
+                </p>
+              )}
+
+              {editingProfile ? (
+                <form onSubmit={handleSaveProfile} className="space-y-3 text-xs">
+                  <input
+                    required
+                    value={profileDraft.name}
+                    onChange={(e) => setProfileDraft((p) => ({ ...p, name: e.target.value }))}
+                    placeholder="Full Name"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      required
+                      value={profileDraft.phone}
+                      onChange={(e) => setProfileDraft((p) => ({ ...p, phone: e.target.value }))}
+                      placeholder="Phone"
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                    />
+                    <input
+                      required
+                      value={profileDraft.city}
+                      onChange={(e) => setProfileDraft((p) => ({ ...p, city: e.target.value }))}
+                      placeholder="City"
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                    />
+                  </div>
+                  <textarea
+                    rows={2}
+                    required
+                    value={profileDraft.address}
+                    onChange={(e) => setProfileDraft((p) => ({ ...p, address: e.target.value }))}
+                    placeholder="Delivery Address"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                  />
+                  <button
+                    type="submit"
+                    className={`px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                  >
+                    {lang === 'ta' ? 'மாற்றங்களை சேமி' : 'Save Address'}
+                  </button>
+                </form>
+              ) : (
+                <div className="space-y-2 text-xs text-zinc-700">
+                  <div className="flex items-center gap-2">
+                    <User className="w-4 h-4 text-zinc-400" />
+                    <span>{activeCustomer?.phone} · {activeCustomer?.city}</span>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <MapPin className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
+                    <span>{activeCustomer?.address}</span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-6 bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
+              <h3 className="text-base font-bold text-zinc-900 font-display">{t.paymentDetails}</h3>
+              <div className="space-y-3 text-xs">
+                <div className="p-3 rounded-lg border border-zinc-200 flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <Wallet className={`w-4 h-4 ${theme.primaryText}`} />
+                    <div>
+                      <span className="font-semibold text-zinc-900 block">Primary UPI ID</span>
+                      <span className="font-mono text-zinc-500">{upiId}</span>
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={upiId}
+                    onChange={(e) => setUpiId(e.target.value)}
+                    className="px-2.5 py-1 border border-zinc-300 rounded text-xs font-mono w-36"
+                  />
+                </div>
+                <div className="p-3 rounded-lg border border-zinc-200 flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <CreditCard className={`w-4 h-4 ${theme.primaryText}`} />
+                    <div>
+                      <span className="font-semibold text-zinc-900 block">Saved Card</span>
+                      <span className="font-mono text-zinc-500">VISA •••• {cardLast4}</span>
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={4}
+                    value={cardLast4}
+                    onChange={(e) => setCardLast4(e.target.value)}
+                    className="px-2.5 py-1 border border-zinc-300 rounded text-xs font-mono w-20 text-center"
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+      </div>
+
+      {/* Quick View Product Modal */}
+      {quickViewProduct && (
+        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-zinc-200 rounded-2xl max-w-xl w-full overflow-hidden grid grid-cols-1 sm:grid-cols-2 shadow-2xl">
+            <div className="aspect-square bg-[#EFECE6]">
+              <ProductVisual image={quickViewProduct.image} alt={quickViewProduct.nameEn} className="w-full h-full" />
+            </div>
+            <div className="p-6 flex flex-col justify-between gap-4">
+              <div className="space-y-2">
+                <div className="flex justify-between items-start gap-2">
+                  <span className="text-xs font-mono text-zinc-500">{quickViewProduct.sku} · 4.9 ★</span>
+                  <button
+                    type="button"
+                    onClick={() => setQuickViewProduct(null)}
+                    className="p-1 text-zinc-400 hover:text-zinc-900 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <h3 className="text-lg font-bold text-zinc-900 font-display">
+                  {lang === 'ta' ? quickViewProduct.nameTa : quickViewProduct.nameEn}
+                </h3>
+                <p className="text-xs text-zinc-600">
+                  {lang === 'ta' ? quickViewProduct.scentTa : quickViewProduct.scentEn}
+                </p>
+                <p className="text-xs text-zinc-500 pt-2">
+                  {quickViewProduct.packWeight} · {quickViewProduct.sticksCount} sticks · {quickViewProduct.burnMinutes} mins burn
+                </p>
+                <p className="text-xs text-emerald-700 font-medium">
+                  In Stock ({quickViewProduct.stockPacks} packs ready to ship)
+                </p>
+              </div>
+              <div className="space-y-3 pt-4 border-t border-zinc-100">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-zinc-500">{t.retailPriceLabel}</span>
+                  <span className={`text-xl font-bold font-mono tabular-nums ${theme.primaryText}`}>
+                    ₹{quickViewProduct.retailPrice}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleAddToCart(quickViewProduct.id);
+                    setQuickViewProduct(null);
+                    setCartOpen(true);
+                  }}
+                  className={`w-full py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                >
+                  {t.addToCart}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Slide-over Cart & Payment Drawer */}
+      {cartOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex justify-end">
+          <div className="w-full max-w-md bg-white h-full flex flex-col shadow-2xl border-l border-zinc-200">
+            <div className={`px-6 py-4 border-b border-zinc-200 ${theme.softBg} flex items-center justify-between`}>
+              <h3 className="text-lg font-semibold text-zinc-900 font-display">{t.cartTitle}</h3>
+              <button
+                type="button"
+                onClick={() => setCartOpen(false)}
+                className="p-2 text-zinc-500 hover:text-zinc-900 rounded-lg hover:bg-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              {cartItems.length === 0 ? (
+                <div className="py-16 text-center text-sm text-zinc-500">
+                  {lang === 'ta' ? 'கூடையில் பொருட்கள் இல்லை.' : 'No items in your cart yet.'}
+                </div>
+              ) : (
+                cartItems.map(({ product, qty, lineTotal }) => (
+                  <div key={product.id} className="flex items-center justify-between gap-4 pb-4 border-b border-zinc-100">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-zinc-900 truncate">
+                        {lang === 'ta' ? product.nameTa : product.nameEn}
+                      </p>
+                      <p className="text-xs font-mono text-zinc-500 tabular-nums mt-0.5">
+                        ₹{product.retailPrice} × {qty} = ₹{lineTotal.toLocaleString('en-IN')}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => updateCartQty(product.id, -1)}
+                        className="w-8 h-8 flex items-center justify-center border border-zinc-200 rounded-lg cursor-pointer"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="w-6 text-center text-xs font-mono tabular-nums">{qty}</span>
+                      <button
+                        type="button"
+                        onClick={() => updateCartQty(product.id, 1)}
+                        className="w-8 h-8 flex items-center justify-center border border-zinc-200 rounded-lg cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateCartQty(product.id, -qty)}
+                        className="w-8 h-8 flex items-center justify-center text-zinc-400 hover:text-red-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {cartItems.length > 0 && (
+              <div className="p-6 border-t border-zinc-200 bg-[#F8F7F4] space-y-4">
+                <div className="text-xs text-zinc-600 space-y-0.5">
+                  <p className="font-semibold text-zinc-900">{activeCustomer?.name}</p>
+                  <p>{activeCustomer?.address}</p>
+                </div>
+
+                {/* Coupon Code Box */}
+                <div className="space-y-1.5">
+                  <div className="flex gap-2">
+                    <div className="relative flex-1">
+                      <Tag className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={couponInput}
+                        onChange={(e) => setCouponInput(e.target.value)}
+                        placeholder="Promo: KAVERI10 / FESTIVE50"
+                        className="w-full pl-8 pr-2.5 py-1.5 text-xs font-mono border border-zinc-300 rounded-lg bg-white uppercase"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleApplyCoupon}
+                      className="px-3 py-1.5 text-xs font-semibold bg-zinc-900 text-white rounded-lg cursor-pointer"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                  {couponInfo.valid && (
+                    <div className="flex items-center justify-between text-xs text-emerald-700 font-medium">
+                      <span>{couponInfo.label}</span>
+                      <span>-₹{couponInfo.amount}</span>
+                    </div>
+                  )}
+                  {couponError && (
+                    <p className="text-[11px] text-rose-600">Use KAVERI10 (10%) or FESTIVE50 (₹50 off ₹250+)</p>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-zinc-700">{t.paymentDetails}</label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['UPI', 'Card', 'Cash on Delivery'] as const).map((method) => (
+                      <button
+                        key={method}
+                        type="button"
+                        onClick={() => setPaymentMethod(method)}
+                        className={`py-2 px-2 text-xs font-medium rounded-lg border cursor-pointer ${
+                          paymentMethod === method
+                            ? `${theme.primaryBg} text-white border-transparent`
+                            : 'bg-white text-zinc-700 border-zinc-300'
+                        }`}
+                      >
+                        {method === 'Cash on Delivery' ? 'COD' : method}
+                      </button>
+                    ))}
+                  </div>
+                  {paymentMethod === 'UPI' && (
+                    <input
+                      type="text"
+                      value={upiId}
+                      onChange={(e) => setUpiId(e.target.value)}
+                      placeholder="Enter UPI ID"
+                      className="w-full px-3 py-2 text-xs font-mono border border-zinc-300 rounded-lg bg-white"
+                    />
+                  )}
+                  {paymentMethod === 'Card' && (
+                    <input
+                      type="text"
+                      readOnly
+                      value={`VISA •••• •••• •••• ${cardLast4}`}
+                      className="w-full px-3 py-2 text-xs font-mono border border-zinc-300 rounded-lg bg-white text-zinc-600"
+                    />
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t border-zinc-200">
+                  <span className="text-sm font-medium text-zinc-700">
+                    {lang === 'ta' ? 'மொத்த தொகை' : 'Order Total'}
+                  </span>
+                  <span className={`text-xl font-bold font-mono tabular-nums ${theme.primaryText}`}>
+                    ₹{cartTotal.toLocaleString('en-IN')}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={placingOrder}
+                  onClick={handleCheckout}
+                  className={`w-full py-3 text-white text-sm font-semibold rounded-lg cursor-pointer ${theme.primaryBg} ${theme.primaryHover}`}
+                >
+                  {placingOrder ? '...' : t.checkout}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Sign In / Sign Up Modal */}
+      {authModalOpen && (
+        <CustomerAuthModal
+          lang={lang}
+          theme={theme}
+          authMode={authMode}
+          setAuthMode={(m) => {
+            setAuthMode(m);
+            setAuthStatusMsg(null);
+          }}
+          signInPhone={signInPhone}
+          setSignInPhone={setSignInPhone}
+          signInPassword={signInPassword}
+          setSignInPassword={setSignInPassword}
+          signUpForm={signUpForm}
+          setSignUpForm={setSignUpForm}
+          customers={customers}
+          authStatusMsg={authStatusMsg}
+          onQuickSelect={handleQuickDemoSignIn}
+          onSignIn={handleSignInSubmit}
+          onSignUp={handleSignUpSubmit}
+          onClose={() => setAuthModalOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function CustomerAuthModal({
+  lang,
+  theme,
+  authMode,
+  setAuthMode,
+  signInPhone,
+  setSignInPhone,
+  signInPassword,
+  setSignInPassword,
+  signUpForm,
+  setSignUpForm,
+  customers,
+  authStatusMsg,
+  onQuickSelect,
+  onSignIn,
+  onSignUp,
+  onClose,
+}: {
+  lang: Language;
+  theme: AppTheme;
+  authMode: 'signin' | 'signup';
+  setAuthMode: (m: 'signin' | 'signup') => void;
+  signInPhone: string;
+  setSignInPhone: (v: string) => void;
+  signInPassword: string;
+  setSignInPassword: (v: string) => void;
+  signUpForm: { name: string; phone: string; email: string; city: string; address: string; password: string };
+  setSignUpForm: React.Dispatch<
+    React.SetStateAction<{
+      name: string;
+      phone: string;
+      email: string;
+      city: string;
+      address: string;
+      password: string;
+    }>
+  >;
+  customers: UserAccount[];
+  authStatusMsg: { type: 'error' | 'pending' | 'success'; text: string } | null;
+  onQuickSelect: (id: string) => void;
+  onSignIn: (e: React.FormEvent) => void;
+  onSignUp: (e: React.FormEvent) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-white border border-zinc-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1 p-1 bg-zinc-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setAuthMode('signin')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                authMode === 'signin' ? `${theme.primaryBg} text-white` : 'text-zinc-600'
+              }`}
+            >
+              {lang === 'ta' ? 'உள்நுழைக (Sign In)' : 'Sign In'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuthMode('signup')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                authMode === 'signup' ? `${theme.primaryBg} text-white` : 'text-zinc-600'
+              }`}
+            >
+              {lang === 'ta' ? 'புதிய பதிவு (Sign Up)' : 'Sign Up'}
+            </button>
+          </div>
+          <button type="button" onClick={onClose} className="p-1.5 text-zinc-500 hover:text-zinc-900 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {authStatusMsg && (
+          <div
+            className={`p-3 rounded-xl text-xs border ${
+              authStatusMsg.type === 'pending'
+                ? 'bg-indigo-50 border-indigo-200 text-indigo-900'
+                : authStatusMsg.type === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            }`}
+          >
+            {authStatusMsg.text}
+          </div>
+        )}
+
+        {authMode === 'signin' ? (
+          <div className="space-y-4">
+            <form onSubmit={onSignIn} className="space-y-2.5">
+              <input
+                required
+                type="text"
+                value={signInPhone}
+                onChange={(e) => setSignInPhone(e.target.value)}
+                placeholder={lang === 'ta' ? 'மொபைல் எண் அல்லது மின்னஞ்சல்' : 'Phone number or Email'}
+                className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
+              />
+              <input
+                required
+                type="password"
+                value={signInPassword}
+                onChange={(e) => setSignInPassword(e.target.value)}
+                placeholder={lang === 'ta' ? 'கடவுச்சொல் (Password)' : 'Password'}
+                className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
+              />
+              <button
+                type="submit"
+                className={`w-full py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+              >
+                {lang === 'ta' ? 'சரிபார்த்து உள்நுழைக' : 'Sign In'}
+              </button>
+            </form>
+
+            <div className="pt-3 border-t border-zinc-100 space-y-2">
+              <p className="text-xs font-medium text-zinc-700">
+                {lang === 'ta' ? 'டெமோ கஸ்டமர் கணக்குகள் (Quick Switch):' : 'Customer Accounts (Quick Switch):'}
+              </p>
+              <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                {customers.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => onQuickSelect(c.id)}
+                    className="w-full p-2.5 text-left border border-zinc-200 rounded-lg hover:bg-zinc-50 text-xs flex justify-between items-center cursor-pointer"
+                  >
+                    <span>
+                      <span className="font-semibold text-zinc-900 block">{c.name}</span>
+                      <span className="text-[11px] text-zinc-500">{c.phone}</span>
+                    </span>
+                    <span className="text-zinc-500">{c.city}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={onSignUp} className="space-y-2.5">
+            <p className="text-[11px] text-zinc-500">
+              {lang === 'ta'
+                ? 'புதிய கணக்கை உருவாக்கி உடனடியாக உள்நுழைந்து ஆர்டர் செய்யலாம்.'
+                : 'Create your account to sign in immediately and place orders.'}
+            </p>
+            <input
+              required
+              type="text"
+              placeholder={lang === 'ta' ? 'முழு பெயர் *' : 'Full Name *'}
+              value={signUpForm.name}
+              onChange={(e) => setSignUpForm((p) => ({ ...p, name: e.target.value }))}
+              className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
+            />
+            <input
+              required
+              type="tel"
+              placeholder={lang === 'ta' ? 'மொபைல் எண் *' : 'Phone Number *'}
+              value={signUpForm.phone}
+              onChange={(e) => setSignUpForm((p) => ({ ...p, phone: e.target.value }))}
+              className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
+            />
+            <input
+              type="email"
+              placeholder={lang === 'ta' ? 'மின்னஞ்சல்' : 'Email'}
+              value={signUpForm.email}
+              onChange={(e) => setSignUpForm((p) => ({ ...p, email: e.target.value }))}
+              className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                placeholder={lang === 'ta' ? 'நகரம்' : 'City'}
+                value={signUpForm.city}
+                onChange={(e) => setSignUpForm((p) => ({ ...p, city: e.target.value }))}
+                className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
+              />
+              <input
+                required
+                minLength={4}
+                type="password"
+                placeholder={lang === 'ta' ? 'கடவுச்சொல் *' : 'Password *'}
+                value={signUpForm.password}
+                onChange={(e) => setSignUpForm((p) => ({ ...p, password: e.target.value }))}
+                className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
+              />
+            </div>
+            <textarea
+              rows={2}
+              placeholder={lang === 'ta' ? 'ஹோம் டெலிவரி முகவரி' : 'Delivery Address'}
+              value={signUpForm.address}
+              onChange={(e) => setSignUpForm((p) => ({ ...p, address: e.target.value }))}
+              className="w-full px-3 py-2 text-sm border border-zinc-300 rounded-lg"
+            />
+            <button
+              type="submit"
+              className={`w-full py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+            >
+              {lang === 'ta' ? 'கணக்கை உருவாக்கி உள்நுழைக' : 'Create Account & Continue'}
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

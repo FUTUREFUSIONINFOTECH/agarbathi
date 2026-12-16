@@ -1,0 +1,604 @@
+import express from 'express';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import { INITIAL_STORE_STATE, ORDER_STAGES, buildTimeline } from './src/data/seedData.ts';
+import type {
+  AppStoreState,
+  Order,
+  OrderChannel,
+  OrderStage,
+  Product,
+  ProductionBatch,
+  RawMaterialPurchase,
+  UserAccount,
+} from './src/types.ts';
+
+interface StoredUserAccount extends UserAccount {
+  passwordHash?: string;
+}
+
+interface StoredAppState extends Omit<AppStoreState, 'users'> {
+  users: StoredUserAccount[];
+}
+
+const PORT = 3000;
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const STORE_FILE = path.join(DATA_DIR, 'store.json');
+const activeSessions = new Map<string, { userId: string; role: string; createdAt: number }>();
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+function sanitizeUser(u: StoredUserAccount): UserAccount {
+  const { passwordHash: _removed, ...safe } = u;
+  return {
+    ...safe,
+    verificationStatus: safe.role === 'customer' ? 'approved' : safe.verificationStatus || 'approved',
+  };
+}
+
+function sanitizeStore(state: StoredAppState): AppStoreState {
+  return {
+    ...state,
+    users: state.users.map(sanitizeUser),
+  };
+}
+
+function loadStore(): StoredAppState {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (fs.existsSync(STORE_FILE)) {
+      const raw = fs.readFileSync(STORE_FILE, 'utf-8');
+      const parsed = JSON.parse(raw) as StoredAppState;
+      if (parsed && Array.isArray(parsed.products) && Array.isArray(parsed.orders)) {
+        parsed.users = (parsed.users || [])
+          .filter((u) => u.id !== 'cust-pending-1' || u.verificationStatus === 'approved')
+          .map((u) => ({
+            ...u,
+            verificationStatus: u.role === 'customer' ? 'approved' : u.verificationStatus || 'approved',
+          }));
+        return parsed;
+      }
+    }
+  } catch (err) {
+    console.error('Failed to read store file, using seed data:', err);
+  }
+  saveStore(INITIAL_STORE_STATE);
+  return structuredClone(INITIAL_STORE_STATE);
+}
+
+function saveStore(state: StoredAppState): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  fs.writeFileSync(STORE_FILE, JSON.stringify(state, null, 2), 'utf-8');
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '10mb' }));
+
+  let store: StoredAppState = loadStore();
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, timestamp: new Date().toISOString() });
+  });
+
+  app.get('/api/bootstrap', (_req, res) => {
+    res.json(sanitizeStore(store));
+  });
+
+  app.post('/api/reset-demo', (_req, res) => {
+    store = structuredClone(INITIAL_STORE_STATE);
+    activeSessions.clear();
+    saveStore(store);
+    res.json(sanitizeStore(store));
+  });
+
+  // Register Customer (auto-approved) or Distributor (pending Super Admin verification unless created by Super Admin)
+  app.post('/api/users/register', (req, res) => {
+    const {
+      name,
+      businessName,
+      gstNumber,
+      phone,
+      email,
+      city,
+      address,
+      password,
+      role,
+      source,
+    } = req.body as Partial<UserAccount> & { password?: string; source?: 'self' | 'super_admin' };
+
+    if (!name || !phone || (role !== 'customer' && role !== 'distributor')) {
+      res.status(400).json({ error: 'Name, phone, and valid role are required.' });
+      return;
+    }
+
+    if (source !== 'super_admin' && (!password || String(password).trim().length < 4)) {
+      res.status(400).json({ error: 'Password of at least 4 characters is required.' });
+      return;
+    }
+
+    const cleanPhone = String(phone).trim();
+    const cleanEmail = email ? String(email).trim() : `${Date.now()}@example.in`;
+    const duplicate = store.users.find(
+      (u) =>
+        u.role === role &&
+        (u.phone.replace(/\s+/g, '') === cleanPhone.replace(/\s+/g, '') ||
+          (email && u.email.toLowerCase() === cleanEmail.toLowerCase()))
+    );
+    if (duplicate) {
+      res.status(409).json({
+        error: 'An account with this phone or email already exists for this portal.',
+      });
+      return;
+    }
+
+    const autoApprove = source === 'super_admin' || role === 'customer';
+    const nowIso = new Date().toISOString();
+    const newUser: StoredUserAccount = {
+      id: `${role}-${Date.now()}`,
+      name: String(name).trim(),
+      businessName: businessName ? String(businessName).trim() : undefined,
+      gstNumber: gstNumber ? String(gstNumber).trim().toUpperCase() : undefined,
+      phone: cleanPhone,
+      email: cleanEmail,
+      city: city ? String(city).trim() : 'Tamil Nadu',
+      address: address ? String(address).trim() : city || 'Tamil Nadu',
+      role,
+      verificationStatus: autoApprove ? 'approved' : 'pending',
+      verifiedAt: autoApprove ? nowIso : undefined,
+      verifiedBy: autoApprove
+        ? source === 'super_admin'
+          ? 'Sundaramoorthy N'
+          : 'Self-Registered'
+        : undefined,
+      passwordHash: password && String(password).trim() ? hashPassword(String(password).trim()) : undefined,
+      createdAt: nowIso,
+    };
+
+    store.users.unshift(newUser);
+    saveStore(store);
+    res.status(201).json(sanitizeUser(newUser));
+  });
+
+  // Customer & Distributor Login (Enforces Super Admin verification + password check)
+  app.post('/api/users/login', (req, res) => {
+    const { identifier, password, role, demoQuickLogin, userId } = req.body as {
+      identifier?: string;
+      password?: string;
+      role?: 'customer' | 'distributor';
+      demoQuickLogin?: boolean;
+      userId?: string;
+    };
+
+    let user: StoredUserAccount | undefined;
+    if (demoQuickLogin && userId) {
+      user = store.users.find((u) => u.id === userId && (!role || u.role === role));
+    } else if (identifier) {
+      const cleanId = String(identifier).trim().toLowerCase();
+      const digitsOnly = cleanId.replace(/\D/g, '');
+      user = store.users.find((u) => {
+        if (role && u.role !== role) return false;
+        const userDigits = u.phone.replace(/\D/g, '');
+        return (
+          u.email.toLowerCase() === cleanId ||
+          u.phone.toLowerCase() === cleanId ||
+          (digitsOnly.length >= 6 && userDigits.endsWith(digitsOnly))
+        );
+      });
+    }
+
+    if (!user) {
+      res.status(404).json({ error: 'not_found', message: 'No matching account found. Please register first.' });
+      return;
+    }
+
+    if (user.passwordHash && !demoQuickLogin) {
+      if (!password || !verifyPassword(String(password), user.passwordHash)) {
+        res.status(401).json({ error: 'invalid_password', message: 'Invalid password.' });
+        return;
+      }
+    }
+
+    if (user.role === 'distributor' && user.verificationStatus === 'pending') {
+      res.status(403).json({
+        error: 'pending_verification',
+        message: 'Your distributor profile is pending Super Admin verification.',
+        user: sanitizeUser(user),
+      });
+      return;
+    }
+
+    if (user.role === 'distributor' && user.verificationStatus === 'rejected') {
+      res.status(403).json({
+        error: 'rejected',
+        message: user.rejectionReason || 'Your registration request was declined by Super Admin.',
+        user: sanitizeUser(user),
+      });
+      return;
+    }
+
+    const token = crypto.randomBytes(32).toString('hex');
+    activeSessions.set(token, { userId: user.id, role: user.role, createdAt: Date.now() });
+    res.json({ user: sanitizeUser(user), token });
+  });
+
+  // Super Admin: Verify & Accept or Reject Distributor Registration
+  app.patch('/api/users/:id/verify', (req, res) => {
+    const user = store.users.find((u) => u.id === req.params.id);
+    if (!user) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const { action, rejectionReason } = req.body as {
+      action: 'approve' | 'reject';
+      rejectionReason?: string;
+    };
+    if (action !== 'approve' && action !== 'reject') {
+      res.status(400).json({ error: 'Action must be approve or reject.' });
+      return;
+    }
+    user.verificationStatus = action === 'approve' ? 'approved' : 'rejected';
+    user.verifiedAt = new Date().toISOString();
+    user.verifiedBy = 'Sundaramoorthy N';
+    user.rejectionReason = action === 'reject' ? (rejectionReason?.trim() || 'Profile details incomplete') : undefined;
+    saveStore(store);
+    res.json(sanitizeUser(user));
+  });
+
+  // Update Customer or Distributor Profile
+  app.patch('/api/users/:id', (req, res) => {
+    const user = store.users.find((u) => u.id === req.params.id);
+    if (!user) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const body = req.body as Partial<UserAccount>;
+    if (body.name !== undefined) user.name = String(body.name).trim() || user.name;
+    if (body.businessName !== undefined) user.businessName = String(body.businessName).trim();
+    if (body.gstNumber !== undefined) user.gstNumber = String(body.gstNumber).trim().toUpperCase();
+    if (body.phone !== undefined) user.phone = String(body.phone).trim() || user.phone;
+    if (body.email !== undefined) user.email = String(body.email).trim() || user.email;
+    if (body.city !== undefined) user.city = String(body.city).trim() || user.city;
+    if (body.address !== undefined) user.address = String(body.address).trim() || user.address;
+    saveStore(store);
+    res.json(sanitizeUser(user));
+  });
+
+  // Manufacturer: Add Product
+  app.post('/api/products', (req, res) => {
+    const body = req.body as Partial<Product>;
+    if (!body.nameEn || !body.retailPrice || !body.wholesalePrice) {
+      res.status(400).json({ error: 'Product name, retail price, and wholesale price are required.' });
+      return;
+    }
+    const newProduct: Product = {
+      id: `prod-${Date.now()}`,
+      sku: body.sku || `KS-${Math.floor(100 + Math.random() * 900)}`,
+      nameEn: body.nameEn.trim(),
+      nameTa: body.nameTa?.trim() || body.nameEn.trim(),
+      scentEn: body.scentEn?.trim() || 'Natural Herbal Blend',
+      scentTa: body.scentTa?.trim() || 'இயற்கை நறுமணக் கலவை',
+      packWeight: body.packWeight?.trim() || '100g Box',
+      sticksCount: Number(body.sticksCount) || 75,
+      burnMinutes: Number(body.burnMinutes) || 40,
+      image: body.image || 'svg:lavender',
+      manufacturingCost: Number(body.manufacturingCost) || 35,
+      wholesalePrice: Number(body.wholesalePrice),
+      retailPrice: Number(body.retailPrice),
+      minWholesaleQty: Number(body.minWholesaleQty) || 25,
+      stockPacks: Number(body.stockPacks) || 500,
+      active: true,
+    };
+    store.products.unshift(newProduct);
+    saveStore(store);
+    res.status(201).json(newProduct);
+  });
+
+  // Manufacturer: Update Product (prices, stock, image, active status)
+  app.patch('/api/products/:id', (req, res) => {
+    const prod = store.products.find((p) => p.id === req.params.id);
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const body = req.body as Partial<Product>;
+    if (body.nameEn !== undefined) prod.nameEn = String(body.nameEn).trim() || prod.nameEn;
+    if (body.nameTa !== undefined) prod.nameTa = String(body.nameTa).trim() || prod.nameTa;
+    if (body.scentEn !== undefined) prod.scentEn = String(body.scentEn).trim() || prod.scentEn;
+    if (body.packWeight !== undefined) prod.packWeight = String(body.packWeight).trim() || prod.packWeight;
+    if (body.manufacturingCost !== undefined) prod.manufacturingCost = Math.max(0, Number(body.manufacturingCost));
+    if (body.wholesalePrice !== undefined) prod.wholesalePrice = Math.max(1, Number(body.wholesalePrice));
+    if (body.retailPrice !== undefined) prod.retailPrice = Math.max(1, Number(body.retailPrice));
+    if (body.stockPacks !== undefined) prod.stockPacks = Math.max(0, Number(body.stockPacks));
+    if (body.image !== undefined && body.image.trim()) prod.image = body.image;
+    if (body.active !== undefined) prod.active = Boolean(body.active);
+    saveStore(store);
+    res.json(prod);
+  });
+
+  // Place Order (Customer Retail, Distributor Wholesale, or Distributor Sales Desk)
+  app.post('/api/orders', (req, res) => {
+    const {
+      channel,
+      buyerRole,
+      buyerId,
+      buyerName,
+      buyerPhone,
+      deliveryAddress,
+      sellerName,
+      pricingTier,
+      items,
+      paymentMethod,
+      couponCode,
+      discountAmount,
+    } = req.body as {
+      channel: OrderChannel;
+      buyerRole: 'customer' | 'distributor' | 'sub_distributor';
+      buyerId: string;
+      buyerName: string;
+      buyerPhone: string;
+      deliveryAddress: string;
+      sellerName: string;
+      pricingTier: 'retail' | 'wholesale';
+      items: { productId: string; qty: number }[];
+      paymentMethod: Order['paymentMethod'];
+      couponCode?: string;
+      discountAmount?: number;
+    };
+
+    if (!buyerName || !items || items.length === 0) {
+      res.status(400).json({ error: 'Buyer name and at least one item are required.' });
+      return;
+    }
+
+    const orderItems = items
+      .map((entry) => {
+        const prod = store.products.find((p) => p.id === entry.productId);
+        if (!prod || entry.qty <= 0) return null;
+        const unitPrice = pricingTier === 'wholesale' ? prod.wholesalePrice : prod.retailPrice;
+        const unitCost =
+          channel === 'distributor_to_customer' || channel === 'distributor_to_subdistributor'
+            ? prod.wholesalePrice
+            : prod.manufacturingCost;
+        if (channel === 'manufacturer_to_customer' || channel === 'manufacturer_to_distributor') {
+          prod.stockPacks = Math.max(0, prod.stockPacks - entry.qty);
+        }
+        return {
+          productId: prod.id,
+          sku: prod.sku,
+          productNameEn: prod.nameEn,
+          productNameTa: prod.nameTa,
+          qty: entry.qty,
+          unitPrice,
+          unitCost,
+          lineTotal: unitPrice * entry.qty,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (orderItems.length === 0) {
+      res.status(400).json({ error: 'No valid products found in order.' });
+      return;
+    }
+
+    const subtotal = orderItems.reduce((sum, item) => sum + item.lineTotal, 0);
+    const safeDiscount = Math.min(subtotal, Math.max(0, Number(discountAmount) || 0));
+    const totalAmount = Math.max(0, subtotal - safeDiscount);
+    const totalCost = orderItems.reduce((sum, item) => sum + item.unitCost * item.qty, 0);
+    const orderNumber = store.nextOrderNumber;
+    store.nextOrderNumber += 1;
+    const nowIso = new Date().toISOString();
+
+    const newOrder: Order = {
+      id: `ord-${orderNumber}`,
+      orderNumber,
+      channel: channel || 'manufacturer_to_customer',
+      buyerRole: buyerRole || 'customer',
+      buyerId: buyerId || `guest-${Date.now()}`,
+      buyerName: buyerName.trim(),
+      buyerPhone: buyerPhone?.trim() || '+91 98400 00000',
+      deliveryAddress: deliveryAddress?.trim() || 'Tamil Nadu',
+      sellerName: sellerName || 'Kaveri Sugandh Manufacturer',
+      pricingTier: pricingTier || 'retail',
+      items: orderItems,
+      totalAmount,
+      totalCost,
+      discountAmount: safeDiscount > 0 ? safeDiscount : undefined,
+      couponCode: couponCode?.trim() || undefined,
+      trackingCode: `KS-TRK-${orderNumber}`,
+      paymentMethod: paymentMethod || 'UPI',
+      paymentStatus: paymentMethod === 'Cash on Delivery' || paymentMethod === 'Credit 15 Days' ? 'Pending' : 'Paid',
+      status: 'order_placed',
+      timeline: buildTimeline('order_placed', nowIso),
+      createdAt: nowIso,
+    };
+
+    store.orders.unshift(newOrder);
+    saveStore(store);
+    res.status(201).json(newOrder);
+  });
+
+  // Manufacturer: Update Order Stage (#100 -> Home Delivery)
+  app.patch('/api/orders/:orderNumber/stage', (req, res) => {
+    const orderNo = Number(req.params.orderNumber);
+    const { status } = req.body as { status: OrderStage };
+    const order = store.orders.find((o) => o.orderNumber === orderNo);
+    if (!order) {
+      res.status(404).json({ error: `Order #${orderNo} not found.` });
+      return;
+    }
+    if (!ORDER_STAGES.some((s) => s.stage === status)) {
+      res.status(400).json({ error: 'Invalid order stage.' });
+      return;
+    }
+    order.status = status;
+    if (status === 'home_delivered') {
+      order.paymentStatus = 'Paid';
+    }
+    order.timeline = buildTimeline(status, order.createdAt);
+    saveStore(store);
+    res.json(order);
+  });
+
+  // Mark Order Payment Collected (for COD / Credit 15 Days)
+  app.patch('/api/orders/:orderNumber/payment', (req, res) => {
+    const orderNo = Number(req.params.orderNumber);
+    const order = store.orders.find((o) => o.orderNumber === orderNo);
+    if (!order) {
+      res.status(404).json({ error: `Order #${orderNo} not found.` });
+      return;
+    }
+    order.paymentStatus = 'Paid';
+    saveStore(store);
+    res.json(order);
+  });
+
+  // Manufacturer: Record Raw Material Purchase
+  app.post('/api/raw-materials', (req, res) => {
+    const body = req.body as Partial<RawMaterialPurchase>;
+    if (!body.materialNameEn || !body.quantity || !body.unitCost) {
+      res.status(400).json({ error: 'Material name, quantity, and unit cost are required.' });
+      return;
+    }
+    const qty = Number(body.quantity);
+    const unitCost = Number(body.unitCost);
+    const totalAmount = Math.round(qty * unitCost);
+    const paidAmount = body.paidAmount !== undefined ? Number(body.paidAmount) : totalAmount;
+    const paymentStatus: RawMaterialPurchase['paymentStatus'] =
+      paidAmount >= totalAmount ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Pending';
+
+    const newPurchase: RawMaterialPurchase = {
+      id: `rm-${Date.now()}`,
+      invoiceNo: body.invoiceNo?.trim() || `RM-${1001 + store.rawMaterialPurchases.length}`,
+      materialNameEn: body.materialNameEn.trim(),
+      materialNameTa: body.materialNameTa?.trim() || body.materialNameEn.trim(),
+      category: body.category || 'Bamboo Sticks',
+      supplierName: body.supplierName?.trim() || 'Direct Supplier',
+      quantity: qty,
+      unit: body.unit || 'kg',
+      unitCost,
+      totalAmount,
+      paidAmount,
+      paymentStatus,
+      purchaseDate: body.purchaseDate || new Date().toISOString().slice(0, 10),
+    };
+
+    store.rawMaterialPurchases.unshift(newPurchase);
+    saveStore(store);
+    res.status(201).json(newPurchase);
+  });
+
+  // Manufacturer: Settle Raw Material Balance
+  app.patch('/api/raw-materials/:id/settle', (req, res) => {
+    const item = store.rawMaterialPurchases.find((r) => r.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Purchase record not found.' });
+      return;
+    }
+    item.paidAmount = item.totalAmount;
+    item.paymentStatus = 'Paid';
+    saveStore(store);
+    res.json(item);
+  });
+
+  // Manufacturer: Partial or Custom Payment against Raw Material Invoice
+  app.patch('/api/raw-materials/:id/pay', (req, res) => {
+    const item = store.rawMaterialPurchases.find((r) => r.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Purchase record not found.' });
+      return;
+    }
+    const { amount } = req.body as { amount: number };
+    const addAmt = Math.max(0, Number(amount) || 0);
+    item.paidAmount = Math.min(item.totalAmount, item.paidAmount + addAmt);
+    item.paymentStatus =
+      item.paidAmount >= item.totalAmount ? 'Paid' : item.paidAmount > 0 ? 'Partial' : 'Pending';
+    saveStore(store);
+    res.json(item);
+  });
+
+  // Manufacturer: Log Production Batch (Finished Goods Inventory + Cost Tally)
+  app.post('/api/production-batches', (req, res) => {
+    const { productId, packsProduced, rawMaterialUsedKg, rawMaterialCostUsed, laborOverheadCost, supervisor } =
+      req.body as {
+        productId: string;
+        packsProduced: number;
+        rawMaterialUsedKg: number;
+        rawMaterialCostUsed: number;
+        laborOverheadCost: number;
+        supervisor: string;
+      };
+
+    const prod = store.products.find((p) => p.id === productId);
+    if (!prod || !packsProduced || packsProduced <= 0) {
+      res.status(400).json({ error: 'Valid product and packs produced are required.' });
+      return;
+    }
+
+    const rmCost = Number(rawMaterialCostUsed) || packsProduced * (prod.manufacturingCost * 0.75);
+    const laborCost = Number(laborOverheadCost) || packsProduced * (prod.manufacturingCost * 0.25);
+
+    const newBatch: ProductionBatch = {
+      id: `batch-${Date.now()}`,
+      batchCode: `BATCH-${new Date().toISOString().slice(2, 7).replace('-', '')}-${String.fromCharCode(
+        65 + (store.productionBatches.length % 26)
+      )}`,
+      productId: prod.id,
+      productNameEn: prod.nameEn,
+      productNameTa: prod.nameTa,
+      packsProduced: Number(packsProduced),
+      rawMaterialUsedKg: Number(rawMaterialUsedKg) || Math.round(Number(packsProduced) * 0.11),
+      rawMaterialCostUsed: rmCost,
+      laborOverheadCost: laborCost,
+      totalBatchCost: rmCost + laborCost,
+      date: new Date().toISOString().slice(0, 10),
+      supervisor: supervisor?.trim() || 'Ramesh Babu',
+    };
+
+    prod.stockPacks += Number(packsProduced);
+    store.productionBatches.unshift(newBatch);
+    saveStore(store);
+    res.status(201).json({ batch: newBatch, product: prod });
+  });
+
+  // Serve Vite or built static assets
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Kaveri Sugandh Agarbathi server running on http://localhost:${PORT}`);
+  });
+}
+
+startServer();
