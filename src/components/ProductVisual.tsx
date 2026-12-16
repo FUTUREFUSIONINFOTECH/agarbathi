@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Flame } from 'lucide-react';
+import { resolveMediaUrl } from '../assets/media.ts';
 
 interface ProductVisualProps {
   image: string;
@@ -123,7 +124,7 @@ export function ProductVisual({ image, alt, className = '' }: ProductVisualProps
 
   return (
     <img
-      src={image}
+      src={resolveMediaUrl(image)}
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setImgError(true)}

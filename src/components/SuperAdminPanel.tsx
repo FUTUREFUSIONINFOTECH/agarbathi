@@ -37,6 +37,7 @@ import type {
   Product,
   RawMaterialCategory,
   RawMaterialPurchase,
+  SavedAddress,
   UserAccount,
 } from '../types.ts';
 import { COPY } from '../i18n.ts';
@@ -112,13 +113,15 @@ interface SuperAdminPanelProps {
     tradeLicenseNo?: string;
     panNumber?: string;
     distributorDiscountPct?: number;
+    parentDistributorId?: string;
+    parentDistributorName?: string;
     phone: string;
     email: string;
     city: string;
     address: string;
     password?: string;
-    role: 'customer' | 'distributor';
-    source?: 'self' | 'super_admin';
+    role: 'customer' | 'distributor' | 'sub_distributor';
+    source?: 'self' | 'super_admin' | 'distributor';
   }) => Promise<{ user?: UserAccount; error?: string }>;
   onUpdateUser: (
     id: string,
@@ -136,6 +139,7 @@ interface SuperAdminPanelProps {
         | 'email'
         | 'city'
         | 'address'
+        | 'addresses'
       >
     >
   ) => Promise<UserAccount | null>;
@@ -356,7 +360,10 @@ export function SuperAdminPanel({
     const mfgToDistOrders = store.orders.filter((o) => o.channel === 'manufacturer_to_distributor');
     const mfgToCustOrders = store.orders.filter((o) => o.channel === 'manufacturer_to_customer');
     const distSecondaryOrders = store.orders.filter(
-      (o) => o.channel === 'distributor_to_customer' || o.channel === 'distributor_to_subdistributor'
+      (o) =>
+        o.channel === 'distributor_to_customer' ||
+        o.channel === 'distributor_to_subdistributor' ||
+        o.channel === 'subdistributor_to_customer'
     );
 
     const distSalesRevenue = mfgToDistOrders.reduce((s, o) => s + o.totalAmount, 0);
@@ -431,7 +438,9 @@ export function SuperAdminPanel({
         : orderFilter === 'distributor'
           ? o.channel === 'manufacturer_to_distributor'
           : orderFilter === 'dist_sales'
-            ? o.channel === 'distributor_to_customer' || o.channel === 'distributor_to_subdistributor'
+            ? o.channel === 'distributor_to_customer' ||
+              o.channel === 'distributor_to_subdistributor' ||
+              o.channel === 'subdistributor_to_customer'
             : true;
     if (!matchesChannel) return false;
     const q = orderSearch.trim().toLowerCase();
@@ -482,6 +491,10 @@ export function SuperAdminPanel({
   );
   const distributorAccounts = useMemo(
     () => store.users.filter((u) => u.role === 'distributor' && u.verificationStatus === 'approved'),
+    [store.users]
+  );
+  const subDistributorAccounts = useMemo(
+    () => store.users.filter((u) => u.role === 'sub_distributor'),
     [store.users]
   );
 
@@ -2015,6 +2028,104 @@ export function SuperAdminPanel({
                   </div>
                 )}
               </div>
+
+              {/* Sub-Distributors & Retail Shops Network */}
+              <div className="bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-lg font-semibold text-zinc-900 font-display">
+                      {lang === 'ta'
+                        ? 'சப்-டிஸ்ட்ரிபியூட்டர்கள் & ரீடெய்ல் கடைகள்'
+                        : 'Sub-Distributors & Retail Shops Network'}{' '}
+                      ({subDistributorAccounts.length})
+                    </h3>
+                    <p className="text-xs text-zinc-500 mt-0.5">
+                      {lang === 'ta'
+                        ? 'டிஸ்ட்ரிபியூட்டர்கள் கீழ் இணைந்த சூப்பர்மார்க்கெட்கள் மற்றும் சில்லறை விற்பனைக் கடைகள்.'
+                        : 'Supermarkets and retail shops onboarded & approved by parent wholesale distributors.'}
+                    </p>
+                  </div>
+                </div>
+
+                {subDistributorAccounts.length === 0 ? (
+                  <p className="text-xs text-zinc-500">
+                    {lang === 'ta' ? 'சப்-டிஸ்ட்ரிபியூட்டர்கள் எதுவும் இல்லை.' : 'No sub-distributors registered yet.'}
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-zinc-200 text-zinc-500">
+                          <th className="py-2 font-medium">Shop / Business</th>
+                          <th className="py-2 font-medium">Parent Distributor</th>
+                          <th className="py-2 font-medium">City & Phone</th>
+                          <th className="py-2 font-medium">Status</th>
+                          <th className="py-2 font-medium text-right">Wholesale Bought ₹</th>
+                          <th className="py-2 font-medium text-right">Edit</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100">
+                        {subDistributorAccounts.map((sub) => {
+                          const subOrders = store.orders.filter(
+                            (o) =>
+                              o.channel === 'distributor_to_subdistributor' &&
+                              (o.buyerId === sub.id ||
+                                o.buyerName.toLowerCase() === (sub.businessName || sub.name).toLowerCase())
+                          );
+                          const subSpend = subOrders.reduce((s, o) => s + o.totalAmount, 0);
+                          return (
+                            <tr key={sub.id}>
+                              <td className="py-2.5 pr-3">
+                                <span className="font-semibold text-zinc-900 block">
+                                  {sub.businessName || sub.name}
+                                </span>
+                                <span className="text-[11px] text-zinc-500">
+                                  {sub.name} · {sub.businessType || 'Retail Shop'}
+                                </span>
+                              </td>
+                              <td className="py-2.5 pr-3 font-medium text-zinc-700">
+                                {sub.parentDistributorName || 'Parent Distributor'}
+                              </td>
+                              <td className="py-2.5 pr-3 text-zinc-600">
+                                {sub.city} · {sub.phone}
+                              </td>
+                              <td className="py-2.5 pr-3">
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                                    sub.verificationStatus === 'approved'
+                                      ? 'bg-emerald-50 text-emerald-700'
+                                      : sub.verificationStatus === 'pending'
+                                        ? 'bg-amber-50 text-amber-800'
+                                        : 'bg-rose-50 text-rose-700'
+                                  }`}
+                                >
+                                  {sub.verificationStatus === 'approved'
+                                    ? 'Approved'
+                                    : sub.verificationStatus === 'pending'
+                                      ? 'Pending Parent'
+                                      : 'Declined'}
+                                </span>
+                              </td>
+                              <td className="py-2.5 text-right font-mono tabular-nums font-semibold text-zinc-900">
+                                ₹{subSpend.toLocaleString('en-IN')}
+                              </td>
+                              <td className="py-2.5 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingUser(sub)}
+                                  className="p-1.5 border border-zinc-300 rounded hover:bg-zinc-50 cursor-pointer"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -2046,7 +2157,7 @@ export function SuperAdminPanel({
                       { id: 'all' as const, label: 'All' },
                       { id: 'customer' as const, label: 'Customer Direct' },
                       { id: 'distributor' as const, label: 'Distributor Wholesale' },
-                      { id: 'dist_sales' as const, label: 'Dist. Sales Desk' },
+                      { id: 'dist_sales' as const, label: 'B2B & Shop Network' },
                     ].map((f) => (
                       <button
                         key={f.id}
@@ -2080,6 +2191,16 @@ export function SuperAdminPanel({
                         stageIdx >= 0 && stageIdx < ORDER_STAGES.length - 1
                           ? ORDER_STAGES[stageIdx + 1]
                           : null;
+                      const channelLabel =
+                        ord.channel === 'manufacturer_to_distributor'
+                          ? 'Mfg → Distributor'
+                          : ord.channel === 'distributor_to_subdistributor'
+                            ? 'Dist → Sub-Dist'
+                            : ord.channel === 'subdistributor_to_customer'
+                              ? 'Sub-Dist → Customer'
+                              : ord.channel === 'distributor_to_customer'
+                                ? 'Dist → Customer'
+                                : 'Mfg → Customer';
                       return (
                         <tr key={ord.id} className="hover:bg-zinc-50/70">
                           <td className="py-3 pr-3 font-mono tabular-nums">
@@ -2091,7 +2212,7 @@ export function SuperAdminPanel({
                           <td className="py-3 pr-3">
                             <span className="font-semibold text-zinc-900 block">{ord.buyerName}</span>
                             <span className="text-[11px] text-zinc-500">
-                              {ord.pricingTier === 'wholesale' ? 'Wholesale' : 'Retail'} · {ord.sellerName}
+                              {channelLabel} · {ord.pricingTier === 'wholesale' ? 'Wholesale' : 'Retail'} · {ord.sellerName}
                             </span>
                           </td>
                           <td className="py-3 pr-3 text-right font-mono tabular-nums">
@@ -3341,7 +3462,12 @@ export function SuperAdminPanel({
           >
             <div className="flex items-center justify-between">
               <h4 className="text-sm font-bold text-zinc-900">
-                Edit {editingUser.role === 'distributor' ? 'Distributor' : 'Customer'}
+                Edit{' '}
+                {editingUser.role === 'distributor'
+                  ? 'Distributor'
+                  : editingUser.role === 'sub_distributor'
+                    ? 'Sub-Distributor / Shop'
+                    : 'Customer'}
               </h4>
               <button
                 type="button"
@@ -3351,25 +3477,29 @@ export function SuperAdminPanel({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {editingUser.role === 'distributor' && (
+            {(editingUser.role === 'distributor' || editingUser.role === 'sub_distributor') && (
               <div className="grid grid-cols-2 gap-2">
                 <input
                   value={editingUser.businessName || ''}
                   onChange={(e) => setEditingUser({ ...editingUser, businessName: e.target.value })}
                   placeholder="Business Name"
-                  className="px-3 py-2 border border-zinc-300 rounded-lg"
+                  className={`px-3 py-2 border border-zinc-300 rounded-lg ${
+                    editingUser.role === 'sub_distributor' ? 'col-span-2' : ''
+                  }`}
                 />
-                <input
-                  type="number"
-                  min={0}
-                  max={25}
-                  value={editingUser.distributorDiscountPct ?? 5}
-                  onChange={(e) =>
-                    setEditingUser({ ...editingUser, distributorDiscountPct: Number(e.target.value) })
-                  }
-                  placeholder="Discount %"
-                  className="px-3 py-2 border border-zinc-300 rounded-lg font-mono"
-                />
+                {editingUser.role === 'distributor' && (
+                  <input
+                    type="number"
+                    min={0}
+                    max={25}
+                    value={editingUser.distributorDiscountPct ?? 5}
+                    onChange={(e) =>
+                      setEditingUser({ ...editingUser, distributorDiscountPct: Number(e.target.value) })
+                    }
+                    placeholder="Discount %"
+                    className="px-3 py-2 border border-zinc-300 rounded-lg font-mono"
+                  />
+                )}
               </div>
             )}
             <input

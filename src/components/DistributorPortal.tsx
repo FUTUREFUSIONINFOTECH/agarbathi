@@ -8,14 +8,17 @@ import {
   Boxes,
   Building2,
   CheckCircle2,
+  ChevronRight,
   CreditCard,
   Download,
   FileText,
   Home,
   LogIn,
   MapPin,
+  Minus,
   PackageCheck,
   Pencil,
+  Plus,
   Printer,
   Receipt,
   RotateCcw,
@@ -26,6 +29,7 @@ import {
   Truck,
   Upload,
   User,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
@@ -43,6 +47,7 @@ import type {
 import type { AppTheme } from '../themes.ts';
 import { COPY } from '../i18n.ts';
 import { APP_LOGO_URL, APP_NAME_EN } from '../data/seedData.ts';
+import { resolveMediaUrl } from '../assets/media.ts';
 import { ProductVisual } from './ProductVisual.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
 
@@ -84,8 +89,10 @@ interface DistributorPortalProps {
     city: string;
     address: string;
     password?: string;
-    role: 'distributor';
-    source?: 'self' | 'super_admin';
+    role: 'distributor' | 'sub_distributor';
+    parentDistributorId?: string;
+    parentDistributorName?: string;
+    source?: 'self' | 'super_admin' | 'distributor';
   }) => Promise<{ user?: UserAccount; error?: string }>;
   onLoginUser: (payload: {
     identifier?: string;
@@ -114,6 +121,12 @@ interface DistributorPortalProps {
       >
     >
   ) => Promise<UserAccount | null>;
+  onVerifyUser: (
+    id: string,
+    action: 'approve' | 'reject',
+    rejectionReason?: string,
+    distributorDiscountPct?: number
+  ) => Promise<void>;
   onMarkOrderPaid: (orderNumber: number, paymentRef?: string) => Promise<void>;
   onUpdateOrderStage: (
     orderNumber: number,
@@ -123,7 +136,16 @@ interface DistributorPortalProps {
   ) => Promise<void>;
 }
 
-type DistPage = 'dashboard' | 'shop' | 'orders' | 'payments' | 'sales_desk' | 'inventory' | 'reports' | 'profile';
+type DistPage =
+  | 'dashboard'
+  | 'shop'
+  | 'orders'
+  | 'payments'
+  | 'sales_desk'
+  | 'sub_distributors'
+  | 'inventory'
+  | 'reports'
+  | 'profile';
 type DistMobileTab = DistPage | 'cart';
 
 function inferCategorySlug(product: Product): string {
@@ -149,29 +171,8 @@ const STAGE_META: Record<OrderStage, { ta: string; en: string; pct: number }> = 
   manufacturing_qc: { ta: 'தயாரிப்பு & QC', en: 'Manufacturing & QC', pct: 40 },
   packed: { ta: 'பேக்கிங் முடிந்தது', en: 'Packed & Sealed', pct: 65 },
   out_for_delivery: { ta: 'லாரியில் அனுப்பப்பட்டது', en: 'Out for Delivery', pct: 85 },
-  home_delivered: { ta: 'ஸ்டாக் பெறப்பட்டது', en: 'Delivered', pct: 100 },
+  home_delivered: { ta: 'டிஸ்ட்ரிபியூட்டர் ஆபிஸ் டெலிவரி', en: 'Delivered to Distributor Office', pct: 100 },
 };
-
-const SAVED_B2B_BUYERS = [
-  {
-    name: 'Theni Pandian Pooja Wholesale',
-    phone: '+91 96290 55418',
-    address: '104 Periyakulam Rd, Theni 625531',
-    type: 'subdist_wholesale' as const,
-  },
-  {
-    name: 'Sri Ganesh Pooja Stores',
-    phone: '+91 98425 33110',
-    address: '12 Big Bazaar Street, Trichy 620002',
-    type: 'customer_retail' as const,
-  },
-  {
-    name: 'Madurai Meenakshi Supermarket',
-    phone: '+91 94433 19022',
-    address: '82 South Masi St, Madurai 625001',
-    type: 'customer_retail' as const,
-  },
-];
 
 function computeDistCouponDiscount(
   code: string,
@@ -204,6 +205,7 @@ function computeDistCouponDiscount(
 function downloadWholesaleInvoiceHtml(ord: Order, sellerGstin: string) {
   const subtotal = ord.items.reduce((s, i) => s + i.lineTotal, 0);
   const discount = ord.discountAmount || 0;
+  const logoSrc = new URL(resolveMediaUrl(APP_LOGO_URL), window.location.href).href;
   const rowsHtml = ord.items
     .map(
       (i, idx) => `
@@ -226,7 +228,7 @@ function downloadWholesaleInvoiceHtml(ord: Order, sellerGstin: string) {
 <body style="font-family:system-ui,-apple-system,sans-serif;color:#18181b;padding:32px;max-width:820px;margin:0 auto;">
   <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #92400e;padding-bottom:16px;margin-bottom:20px;">
     <div style="display:flex;align-items:center;gap:12px;">
-      <img src="${window.location.origin}${APP_LOGO_URL}" alt="${APP_NAME_EN}" style="width:52px;height:52px;border-radius:999px;object-fit:cover;border:1px solid #d97706;" />
+      <img src="${logoSrc}" alt="${APP_NAME_EN}" style="width:52px;height:52px;border-radius:999px;object-fit:cover;border:1px solid #d97706;" />
       <div>
         <h1 style="margin:0;font-size:20px;color:#78350f;">${APP_NAME_EN}</h1>
         <p style="margin:2px 0 0;font-size:12px;color:#52525b;">Wholesale Tax Invoice · Seller GSTIN: 33AABCP8821K1Z9</p>
@@ -297,6 +299,7 @@ export function DistributorPortal({
   onRegisterUser,
   onLoginUser,
   onUpdateUser,
+  onVerifyUser,
   onMarkOrderPaid,
   onUpdateOrderStage,
 }: DistributorPortalProps) {
@@ -309,6 +312,28 @@ export function DistributorPortal({
   const [, setSessionToken] = useState<string | null>(null);
   const activeDist =
     approvedDistributors.find((d) => d.id === activeDistId) || approvedDistributors[0];
+
+  const mySubDistributors = useMemo(
+    () =>
+      users.filter(
+        (u) =>
+          u.role === 'sub_distributor' &&
+          (!u.parentDistributorId || u.parentDistributorId === activeDist?.id)
+      ),
+    [users, activeDist?.id]
+  );
+  const approvedSubDists = useMemo(
+    () => mySubDistributors.filter((u) => u.verificationStatus === 'approved'),
+    [mySubDistributors]
+  );
+  const pendingSubDists = useMemo(
+    () => mySubDistributors.filter((u) => u.verificationStatus === 'pending'),
+    [mySubDistributors]
+  );
+  const rejectedSubDists = useMemo(
+    () => mySubDistributors.filter((u) => u.verificationStatus === 'rejected'),
+    [mySubDistributors]
+  );
 
   const [distPage, setDistPage] = useState<DistPage>('dashboard');
   const [mobileTab, setMobileTab] = useState<DistMobileTab>('dashboard');
@@ -342,16 +367,41 @@ export function DistributorPortal({
   const [trackedOrderNumber, setTrackedOrderNumber] = useState<number | null>(null);
   const [invoiceModalOrder, setInvoiceModalOrder] = useState<Order | null>(null);
 
-  // Sales Desk State
-  const [saleTarget, setSaleTarget] = useState<'customer_retail' | 'subdist_wholesale'>('customer_retail');
-  const [salePaymentMode, setSalePaymentMode] = useState<'UPI' | 'Cash on Delivery' | 'Bank Transfer' | 'Credit 15 Days'>('UPI');
+  // Sales Desk State (Strictly Distributor -> Sub-Distributor / Shop Wholesale Billing)
+  const [saleBuyerId, setSaleBuyerId] = useState<string>(approvedSubDists[0]?.id || '');
+  const [salePaymentMode, setSalePaymentMode] = useState<
+    'UPI' | 'Cash on Delivery' | 'Bank Transfer' | 'Credit 15 Days'
+  >('Credit 15 Days');
   const [saleDiscountPct, setSaleDiscountPct] = useState<number>(0);
-  const [saleBuyerName, setSaleBuyerName] = useState('Sri Ganesh Pooja Stores');
-  const [saleBuyerPhone, setSaleBuyerPhone] = useState('+91 98425 33110');
-  const [saleBuyerAddress, setSaleBuyerAddress] = useState('12 Big Bazaar Street, Trichy 620002');
-  const [saleItems, setSaleItems] = useState<Record<string, number>>({ 'prod-1': 10 });
+  const [saleBuyerName, setSaleBuyerName] = useState(
+    approvedSubDists[0]?.businessName || approvedSubDists[0]?.name || 'Theni Pandian Pooja Wholesale'
+  );
+  const [saleBuyerPhone, setSaleBuyerPhone] = useState(
+    approvedSubDists[0]?.phone || '+91 96290 55418'
+  );
+  const [saleBuyerAddress, setSaleBuyerAddress] = useState(
+    approvedSubDists[0]?.address || '104 Periyakulam Rd, Theni 625531'
+  );
+  const [saleItems, setSaleItems] = useState<Record<string, number>>({ 'prod-1': 15 });
   const [lastCreatedInvoice, setLastCreatedInvoice] = useState<Order | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Sub-Distributor / Shop Management State
+  const [addSubDistOpen, setAddSubDistOpen] = useState(false);
+  const [subDistMsg, setSubDistMsg] = useState<string | null>(null);
+  const [subDistRejectDrafts, setSubDistRejectDrafts] = useState<Record<string, string>>({});
+  const [newSubDistForm, setNewSubDistForm] = useState({
+    businessName: '',
+    businessType: 'Retail Pooja Store',
+    name: '',
+    phone: '',
+    email: '',
+    city: '',
+    address: '',
+    gstNumber: '',
+    tradeLicenseNo: '',
+    password: '',
+  });
 
   // Profile Editing State
   const [editingProfile, setEditingProfile] = useState(false);
@@ -416,7 +466,7 @@ export function DistributorPortal({
     });
   }, [activeProducts, activeCategories, selectedCatId, searchQuery]);
 
-  // Distributor Revenue, Stock, Payments & Credit Analytics
+  // Distributor Revenue, Stock, Payments & Credit Analytics (Strictly Factory -> Distributor -> Sub-Distributor/Shop)
   const distAnalytics = useMemo(() => {
     const distName = activeDist?.businessName || activeDist?.name || '';
 
@@ -428,23 +478,19 @@ export function DistributorPortal({
     const factoryPendingAmount = factoryPendingOrders.reduce((s, o) => s + o.totalAmount, 0);
     const totalDiscountsSaved = factoryPurchases.reduce((s, o) => s + (o.discountAmount || 0), 0);
 
-    const myRetailSales = orders.filter(
-      (o) => o.channel === 'distributor_to_customer' && o.sellerName === distName
-    );
     const mySubDistSales = orders.filter(
-      (o) => o.channel === 'distributor_to_subdistributor' && o.sellerName === distName
+      (o) =>
+        o.channel === 'distributor_to_subdistributor' &&
+        (o.sellerName === distName || mySubDistributors.some((sd) => sd.id === o.buyerId))
     );
-    const allOutboundSales = [...myRetailSales, ...mySubDistSales];
+    const allOutboundSales = [...mySubDistSales];
     const pendingCreditOrders = allOutboundSales.filter((o) => o.paymentStatus === 'Pending');
     const pendingCreditAmount = pendingCreditOrders.reduce((s, o) => s + o.totalAmount, 0);
-
-    const retailRevenue = myRetailSales.reduce((s, o) => s + o.totalAmount, 0);
-    const retailProfit = myRetailSales.reduce((s, o) => s + (o.totalAmount - o.totalCost), 0);
 
     const subDistRevenue = mySubDistSales.reduce((s, o) => s + o.totalAmount, 0);
     const subDistProfit = mySubDistSales.reduce((s, o) => s + (o.totalAmount - o.totalCost), 0);
 
-    const totalRevenueBrought = retailRevenue + subDistRevenue + totalStockPurchased;
+    const totalRevenueBrought = subDistRevenue + totalStockPurchased;
     const allPaymentOrders = [...factoryPurchases, ...allOutboundSales].sort(
       (a, b) => b.orderNumber - a.orderNumber
     );
@@ -464,24 +510,28 @@ export function DistributorPortal({
 
     const allDistributorStats = distributors.map((d) => {
       const bName = d.businessName || d.name;
+      const distShopIds = users
+        .filter((u) => u.role === 'sub_distributor' && u.parentDistributorId === d.id)
+        .map((u) => u.id);
       const factoryBuys = orders
         .filter((o) => o.channel === 'manufacturer_to_distributor' && o.buyerId === d.id)
         .reduce((s, o) => s + o.totalAmount, 0);
-      const retailOut = orders
-        .filter((o) => o.channel === 'distributor_to_customer' && o.sellerName === bName)
-        .reduce((s, o) => s + o.totalAmount, 0);
       const wholesaleOut = orders
-        .filter((o) => o.channel === 'distributor_to_subdistributor' && o.sellerName === bName)
+        .filter(
+          (o) =>
+            o.channel === 'distributor_to_subdistributor' &&
+            (o.sellerName === bName || distShopIds.includes(o.buyerId))
+        )
         .reduce((s, o) => s + o.totalAmount, 0);
       return {
         id: d.id,
         name: bName,
         city: d.city,
         discountPct: d.distributorDiscountPct || 5,
+        shopCount: distShopIds.length,
         factoryBuys,
-        retailOut,
         wholesaleOut,
-        totalBrought: factoryBuys + retailOut + wholesaleOut,
+        totalBrought: factoryBuys + wholesaleOut,
       };
     });
 
@@ -491,21 +541,18 @@ export function DistributorPortal({
       factoryPendingOrders,
       factoryPendingAmount,
       totalDiscountsSaved,
-      myRetailSales,
       mySubDistSales,
       allOutboundSales,
       allPaymentOrders,
       pendingCreditOrders,
       pendingCreditAmount,
-      retailRevenue,
-      retailProfit,
       subDistRevenue,
       subDistProfit,
       totalRevenueBrought,
       skuInventory,
       allDistributorStats,
     };
-  }, [orders, activeDist, activeDistId, distributors, activeProducts]);
+  }, [orders, activeDist, activeDistId, distributors, activeProducts, mySubDistributors, users]);
 
   // Wholesale Cart Calculations + MOQ Validation + Special Distributor Discounts
   const wholesaleEntries = Object.entries(wholesaleCart)
@@ -535,19 +582,21 @@ export function DistributorPortal({
   const totalDistDiscount = partnerDiscountAmount + volumeBonusAmount + distCouponInfo.amount;
   const wholesaleNetTotal = Math.max(0, wholesaleSubtotal - totalDistDiscount);
 
+  // Outbound Sales Desk is always Wholesale Price to Sub-Distributors / Retail Shops
   const saleEntries = Object.entries(saleItems)
     .map(([pid, qty]) => {
       const prod = activeProducts.find((p) => p.id === pid);
       if (!prod || qty <= 0) return null;
-      const rate = saleTarget === 'customer_retail' ? prod.retailPrice : prod.wholesalePrice;
-      return { prod, qty, rate, total: rate * qty, cost: prod.wholesalePrice * qty };
+      const rate = prod.wholesalePrice;
+      const factoryBasis = Math.round(prod.wholesalePrice * (1 - partnerDiscountPct / 100));
+      return { prod, qty, rate, total: rate * qty, cost: factoryBasis * qty };
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
   const saleSubtotal = saleEntries.reduce((s, e) => s + e.total, 0);
   const saleDiscountAmt = Math.round((saleSubtotal * saleDiscountPct) / 100);
   const saleTotal = Math.max(0, saleSubtotal - saleDiscountAmt);
   const saleEstCost = saleEntries.reduce((s, e) => s + e.cost, 0);
-  const saleEstProfit = saleTotal - saleEstCost;
+  const saleEstProfit = Math.max(0, saleTotal - saleEstCost);
 
   const filteredFactoryOrders = useMemo(() => {
     const q = orderTrackInput.trim().replace('#', '');
@@ -614,6 +663,18 @@ export function DistributorPortal({
       });
     }
 
+    if (pendingSubDists.length > 0) {
+      list.push({
+        id: `dist-sub-pending-${pendingSubDists.length}`,
+        title:
+          lang === 'ta'
+            ? `${pendingSubDists.length} சப்-டிஸ்ட்ரிபியூட்டர் / கடை ஒப்புதல் நிலுவையில்`
+            : `${pendingSubDists.length} Sub-Distributor / Shop Application(s) Pending`,
+        subtitle: pendingSubDists.map((s) => s.businessName || s.name).join(', '),
+        targetView: 'sub_distributors',
+      });
+    }
+
     if (pendingDistributors.length > 0) {
       list.push({
         id: `dist-pending-${pendingDistributors.length}`,
@@ -626,14 +687,16 @@ export function DistributorPortal({
     distributorOffers.slice(0, 2).forEach((off) => {
       list.push({
         id: `dist-off-${off.id}`,
-        title: `Wholesale Coupon ${off.code} (${off.discountType === 'percent' ? `${off.discountValue}% OFF` : `₹${off.discountValue} OFF`})`,
+        title: `Wholesale Coupon ${off.code} (${
+          off.discountType === 'percent' ? `${off.discountValue}% OFF` : `₹${off.discountValue} OFF`
+        })`,
         subtitle: lang === 'ta' ? off.titleTa : off.titleEn,
         targetView: 'shop',
       });
     });
 
     return list;
-  }, [distAnalytics, pendingDistributors, distributorOffers, lang]);
+  }, [distAnalytics, pendingSubDists, pendingDistributors, distributorOffers, lang]);
 
   const unreadNotifCount = distNotifications.filter((n) => !readNotifIds[n.id]).length;
 
@@ -704,20 +767,26 @@ export function DistributorPortal({
     }
   };
 
+  const selectSubDistForSale = (shop: UserAccount) => {
+    setSaleBuyerId(shop.id);
+    setSaleBuyerName(shop.businessName || shop.name);
+    setSaleBuyerPhone(shop.phone);
+    setSaleBuyerAddress(shop.address);
+  };
+
   const handleRecordDistributorSale = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeDist || saleEntries.length === 0 || !saleBuyerName.trim()) return;
     setSubmitting(true);
-    const isRetail = saleTarget === 'customer_retail';
     const created = await onPlaceOrder({
-      channel: isRetail ? 'distributor_to_customer' : 'distributor_to_subdistributor',
-      buyerRole: isRetail ? 'customer' : 'sub_distributor',
-      buyerId: `buyer-${Date.now()}`,
+      channel: 'distributor_to_subdistributor',
+      buyerRole: 'sub_distributor',
+      buyerId: saleBuyerId || `subdist-${Date.now()}`,
       buyerName: saleBuyerName,
       buyerPhone: saleBuyerPhone,
       deliveryAddress: saleBuyerAddress,
       sellerName: activeDist.businessName || activeDist.name,
-      pricingTier: isRetail ? 'retail' : 'wholesale',
+      pricingTier: 'wholesale',
       items: saleEntries.map((item) => ({ productId: item.prod.id, qty: item.qty })),
       paymentMethod: salePaymentMode,
       couponCode: saleDiscountPct > 0 ? `TRADE-${saleDiscountPct}%` : undefined,
@@ -728,6 +797,52 @@ export function DistributorPortal({
       setSaleItems({});
       setSaleDiscountPct(0);
       setLastCreatedInvoice(created);
+    }
+  };
+
+  const handleAddSubDistributor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeDist || !newSubDistForm.businessName.trim() || !newSubDistForm.phone.trim()) return;
+    const res = await onRegisterUser({
+      name: newSubDistForm.name.trim() || newSubDistForm.businessName.trim(),
+      businessName: newSubDistForm.businessName.trim(),
+      businessType: newSubDistForm.businessType,
+      gstNumber: newSubDistForm.gstNumber.trim(),
+      tradeLicenseNo: newSubDistForm.tradeLicenseNo.trim(),
+      phone: newSubDistForm.phone.trim(),
+      email: newSubDistForm.email.trim(),
+      city: newSubDistForm.city.trim() || activeDist.city,
+      address: newSubDistForm.address.trim() || activeDist.city,
+      password: newSubDistForm.password.trim() || 'shop123',
+      role: 'sub_distributor',
+      parentDistributorId: activeDist.id,
+      parentDistributorName: activeDist.businessName || activeDist.name,
+      source: 'distributor',
+    });
+    if (res.error) {
+      setSubDistMsg(res.error);
+      return;
+    }
+    if (res.user) {
+      setNewSubDistForm({
+        businessName: '',
+        businessType: 'Retail Pooja Store',
+        name: '',
+        phone: '',
+        email: '',
+        city: '',
+        address: '',
+        gstNumber: '',
+        tradeLicenseNo: '',
+        password: '',
+      });
+      setAddSubDistOpen(false);
+      setSubDistMsg(
+        lang === 'ta'
+          ? `${res.user.businessName || res.user.name} சேர்க்கப்பட்டு ஒப்புதல் அளிக்கப்பட்டது.`
+          : `${res.user.businessName || res.user.name} added & approved under your agency.`
+      );
+      setTimeout(() => setSubDistMsg(null), 3500);
     }
   };
 
@@ -745,7 +860,11 @@ export function DistributorPortal({
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        setProfileDraft((p) => ({ ...p, businessDocName: file.name, businessDocUrl: reader.result as string }));
+        setProfileDraft((p) => ({
+          ...p,
+          businessDocName: file.name,
+          businessDocUrl: reader.result as string,
+        }));
       }
     };
     reader.readAsDataURL(file);
@@ -853,19 +972,9 @@ export function DistributorPortal({
         o.paymentStatus,
         o.status,
       ]),
-      ...distAnalytics.myRetailSales.map((o) => [
-        `#${o.orderNumber}`,
-        'Customer Retail Sale',
-        o.buyerName,
-        o.totalAmount,
-        o.discountAmount || 0,
-        o.totalAmount - o.totalCost,
-        o.paymentStatus,
-        o.status,
-      ]),
       ...distAnalytics.mySubDistSales.map((o) => [
         `#${o.orderNumber}`,
-        'Sub-Distributor Wholesale Sale',
+        'Sub-Distributor / Shop Wholesale Sale',
         o.buyerName,
         o.totalAmount,
         o.discountAmount || 0,
@@ -885,6 +994,24 @@ export function DistributorPortal({
     URL.revokeObjectURL(url);
   };
 
+  const openProfileEdit = () => {
+    if (!activeDist) return;
+    setProfileDraft({
+      businessName: activeDist.businessName || '',
+      businessType: activeDist.businessType || 'Wholesale & Agency',
+      gstNumber: activeDist.gstNumber || '',
+      tradeLicenseNo: activeDist.tradeLicenseNo || '',
+      panNumber: activeDist.panNumber || '',
+      businessDocName: activeDist.businessDocName || '',
+      businessDocUrl: activeDist.businessDocUrl || '',
+      name: activeDist.name,
+      phone: activeDist.phone,
+      city: activeDist.city,
+      address: activeDist.address,
+    });
+    setEditingProfile((v) => !v);
+  };
+
   const isMobile = viewMode === 'mobile';
   const currentView: DistMobileTab = isMobile ? mobileTab : distPage;
   const setCurrentView = (view: DistPage) => {
@@ -894,6 +1021,84 @@ export function DistributorPortal({
       setDistPage(view);
     }
   };
+
+  const navItems: {
+    id: DistPage;
+    label: string;
+    subtitle: string;
+    icon: typeof Home;
+    badge?: string;
+  }[] = [
+    {
+      id: 'dashboard',
+      label: lang === 'ta' ? 'டாஷ்போர்டு' : 'Dashboard',
+      subtitle: lang === 'ta' ? 'வணிக சுருக்கம் & குறுக்குவழிகள்' : 'Partner overview, KPIs & live dispatch',
+      icon: Home,
+    },
+    {
+      id: 'shop',
+      label: t.distWholesaleTab,
+      subtitle: lang === 'ta' ? 'MOQ ஹோல்சேல் ஆர்டர் & கூப்பன்' : 'MOQ wholesale catalog, tier discounts & bulk order',
+      icon: Store,
+      badge: wholesalePacksCount > 0 ? String(wholesalePacksCount) : undefined,
+    },
+    {
+      id: 'orders',
+      label: t.distOrdersTab,
+      subtitle: lang === 'ta' ? 'தொழிற்சாலை சரக்கு நிலை & இன்வாய்ஸ்' : 'Factory to Distributor Office delivery & invoices',
+      icon: Truck,
+      badge: distAnalytics.factoryPurchases.length > 0 ? String(distAnalytics.factoryPurchases.length) : undefined,
+    },
+    {
+      id: 'payments',
+      label: t.distPaymentsTab,
+      subtitle: lang === 'ta' ? 'கிரெடிட் பில் & GST வரலாறு' : 'Settlements, UTR entry & pending dues',
+      icon: Receipt,
+      badge:
+        distAnalytics.factoryPendingOrders.length + distAnalytics.pendingCreditOrders.length > 0
+          ? String(distAnalytics.factoryPendingOrders.length + distAnalytics.pendingCreditOrders.length)
+          : undefined,
+    },
+    {
+      id: 'sales_desk',
+      label: t.distSalesDeskTab,
+      subtitle:
+        lang === 'ta'
+          ? 'சப்-டிஸ்ட்ரிபியூட்டர் / கடை ஹோல்சேல் பில்லிங்'
+          : 'B2B wholesale billing to Sub-Distributors & Shops only',
+      icon: FileText,
+    },
+    {
+      id: 'sub_distributors',
+      label: t.distSubDistributorsTab,
+      subtitle:
+        lang === 'ta'
+          ? 'சப்-டிஸ்ட்ரிபியூட்டர் & கடை ஒப்புதல் / சேர்க்கை'
+          : 'Review, approve & onboard Sub-Distributors & Retail Shops',
+      icon: Users,
+      badge: pendingSubDists.length > 0 ? String(pendingSubDists.length) : undefined,
+    },
+    {
+      id: 'inventory',
+      label: t.distInventoryTab,
+      subtitle: lang === 'ta' ? 'டிப்போ கையிருப்பு & கடன் வசூல்' : 'Depot SKU stock on hand & shop credit ledger',
+      icon: Boxes,
+    },
+    {
+      id: 'reports',
+      label: t.distReportsTab,
+      subtitle: lang === 'ta' ? 'விற்பனை லாபம் & CSV ஏற்றுமதி' : 'Wholesale P&L, network leaderboard & CSV export',
+      icon: BarChart3,
+    },
+    {
+      id: 'profile',
+      label: t.profile,
+      subtitle: lang === 'ta' ? 'ஏஜென்சி KYC, GSTIN & வங்கி விவரம்' : 'Agency verification, GSTIN & settlement accounts',
+      icon: User,
+    },
+  ];
+
+  const activeNavMeta = navItems.find((n) => n.id === distPage) || navItems[0];
 
   // Shared Wholesale Invoice Modal + Auth Modal
   const sharedModals = (
@@ -1043,185 +1248,195 @@ export function DistributorPortal({
     </>
   );
 
-  // Reusable Body Content across Website & Mobile UI (100% feature parity)
-  const renderSectionBody = () => {
-    const mobileBackBar =
-      isMobile && currentView !== 'dashboard' && currentView !== 'cart' ? (
-        <div className="mb-3 flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setMobileTab('dashboard')}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-700 hover:text-zinc-900 cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{lang === 'ta' ? 'டாஷ்போர்டு' : 'Dashboard'}</span>
-          </button>
-          <span className="text-[11px] font-mono text-zinc-500 truncate max-w-[180px]">
-            {activeDist?.businessName}
-          </span>
-        </div>
-      ) : null;
+  // ============================================================================
+  // NATIVE MOBILE B2B APP RENDERER (Genuine Touch-First Mobile UX, Zero Desktop Tables)
+  // ============================================================================
+  const renderMobileBody = () => {
+    const mobileSubHeader = (title: string) => (
+      <div className="flex items-center justify-between gap-2 pb-1">
+        <button
+          type="button"
+          onClick={() => setMobileTab('dashboard')}
+          className="inline-flex items-center gap-1.5 min-h-[36px] px-2 -ml-2 rounded-lg text-xs font-semibold text-zinc-700 active:bg-zinc-200/70 cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>{lang === 'ta' ? 'முகப்பு' : 'Dashboard'}</span>
+        </button>
+        <h2 className="text-sm font-bold font-display text-zinc-900 truncate">{title}</h2>
+      </div>
+    );
 
-    if (currentView === 'dashboard') {
+    if (mobileTab === 'dashboard') {
       const latestShipment = distAnalytics.factoryPurchases[0] || null;
-      const quickTiles: {
+      const totalDues = distAnalytics.factoryPendingAmount + distAnalytics.pendingCreditAmount;
+      const moduleItems: {
         id: DistPage;
         title: string;
-        sub: string;
+        meta: string;
         icon: typeof Store;
       }[] = [
         {
           id: 'shop',
           title: lang === 'ta' ? 'ஹோல்சேல் ஆர்டர்' : 'Wholesale Catalog',
-          sub: `${activeProducts.length} SKUs · MOQ`,
+          meta: `${activeProducts.length} SKUs`,
           icon: Store,
         },
         {
           id: 'orders',
-          title: lang === 'ta' ? 'டெலிவரி டிராக்' : 'Track Deliveries',
-          sub: `${distAnalytics.factoryPurchases.length} orders`,
+          title: lang === 'ta' ? 'சரக்கு டிராக்' : 'Track Orders',
+          meta: `${distAnalytics.factoryPurchases.length} dispatches`,
           icon: Truck,
         },
         {
-          id: 'payments',
-          title: lang === 'ta' ? 'பேமெண்ட் & GST பில்' : 'Payments & Invoices',
-          sub: `${distAnalytics.allPaymentOrders.length} bills`,
-          icon: Receipt,
-        },
-        {
           id: 'sales_desk',
-          title: lang === 'ta' ? 'விற்பனை & பில்லிங்' : 'Sales & Billing Desk',
-          sub: `${distAnalytics.allOutboundSales.length} sales`,
+          title: lang === 'ta' ? 'விற்பனை பில்லிங்' : 'B2B Sales Desk',
+          meta: `${distAnalytics.allOutboundSales.length} bills`,
           icon: FileText,
         },
         {
+          id: 'sub_distributors',
+          title: t.distSubDistributorsTab,
+          meta: `${approvedSubDists.length} shops · ${pendingSubDists.length} pend`,
+          icon: Users,
+        },
+        {
+          id: 'payments',
+          title: lang === 'ta' ? 'பேமெண்ட் & GST' : 'Payments & GST',
+          meta: totalDues > 0 ? `₹${totalDues.toLocaleString('en-IN')} due` : 'All settled',
+          icon: Receipt,
+        },
+        {
           id: 'inventory',
-          title: lang === 'ta' ? 'டிப்போ ஸ்டாக்' : 'Depot Inventory',
-          sub: `${totalDepotStockPacks.toLocaleString('en-IN')} packs`,
+          title: lang === 'ta' ? 'டிப்போ கையிருப்பு' : 'Depot Stock',
+          meta: `${totalDepotStockPacks.toLocaleString('en-IN')} packs`,
           icon: Boxes,
         },
         {
           id: 'reports',
-          title: lang === 'ta' ? 'விற்பனை ரிப்போர்ட்' : 'B2B Sales Reports',
-          sub: lang === 'ta' ? 'லாபம் & CSV' : 'Margin & CSV',
+          title: lang === 'ta' ? 'விற்பனை ரிப்போர்ட்' : 'Reports & CSV',
+          meta: lang === 'ta' ? 'லாப விவரம்' : 'P&L & Margin',
           icon: BarChart3,
         },
       ];
 
       return (
-        <div className="space-y-5">
-          {/* Partner Status Banner */}
-          <div className={`rounded-2xl p-5 sm:p-6 text-white bg-gradient-to-br ${theme.gradientHero} space-y-4`}>
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3.5 min-w-0">
-                <BrandLogo size="lg" showText={false} />
-                <div className="min-w-0">
-                  <p className="text-[11px] font-medium opacity-90 truncate">
-                    {activeDist?.businessType || 'Authorized Distribution Partner'} · {activeDist?.city}
-                  </p>
-                  <h2 className="text-lg sm:text-2xl font-bold font-display truncate">
-                    {activeDist?.businessName || activeDist?.name}
-                  </h2>
-                  <p className="text-[11px] font-mono opacity-85 mt-0.5 truncate">
-                    GSTIN: {activeDist?.gstNumber || gstNumber} · {partnerDiscountPct}% Partner Tier Discount
-                  </p>
-                </div>
+        <div className="space-y-4">
+          {/* Clean Partner Status Header Card (Single Elevation, Zero Heavy Chrome) */}
+          <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-3">
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-zinc-500 truncate">
+                  {activeDist?.businessType || 'Authorized Partner'} · {activeDist?.city}
+                </p>
+                <h2 className="text-base font-bold font-display text-zinc-900 truncate mt-0.5">
+                  {activeDist?.businessName || activeDist?.name}
+                </h2>
+                <p className="text-[11px] font-mono text-zinc-500 mt-0.5">
+                  GSTIN: {activeDist?.gstNumber || gstNumber} · {partnerDiscountPct}% Tier Off
+                </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setAuthModalOpen(true)}
-                  className="px-3.5 py-2 text-xs font-semibold bg-white/15 hover:bg-white/25 rounded-xl cursor-pointer transition-colors"
-                >
-                  {lang === 'ta' ? 'கணக்கு மாற்று / விண்ணப்பி' : 'Switch / Apply'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCurrentView('shop')}
-                  className="px-4 py-2 text-xs font-semibold bg-white text-zinc-900 rounded-xl cursor-pointer hover:bg-zinc-100 transition-colors"
-                >
-                  {lang === 'ta' ? 'பல்க் ஆர்டர் செய்க' : 'New Bulk Order'}
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="min-h-[36px] px-2.5 text-[11px] font-semibold border border-zinc-200 rounded-xl text-zinc-700 hover:bg-zinc-50 shrink-0 cursor-pointer"
+              >
+                {lang === 'ta' ? 'மாற்று' : 'Switch'}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setMobileTab('shop')}
+                className={`flex-1 min-h-[42px] px-3 text-xs font-semibold text-white rounded-xl flex items-center justify-center gap-1.5 cursor-pointer ${theme.primaryBg}`}
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span>{lang === 'ta' ? 'பல்க் ஆர்டர் செய்க' : 'Order Stock'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileTab('sales_desk')}
+                className="min-h-[42px] px-3.5 text-xs font-semibold border border-zinc-200 bg-[#F8F7F4] text-zinc-800 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <FileText className="w-4 h-4" />
+                <span>{lang === 'ta' ? 'பில்' : 'New Bill'}</span>
+              </button>
             </div>
           </div>
 
-          {/* 4-Metric Tabular KPI Grid */}
-          <div className={`grid ${isMobile ? 'grid-cols-2' : 'grid-cols-2 lg:grid-cols-4'} gap-3 sm:gap-4`}>
+          {/* 2x2 Tabular KPI Summary */}
+          <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={() => setCurrentView('reports')}
-              className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
+              onClick={() => setMobileTab('reports')}
+              className="bg-white border border-zinc-200 rounded-2xl p-3.5 text-left active:bg-zinc-50 cursor-pointer"
             >
               <span className="text-[11px] text-zinc-500 block">{t.distRevenueBrought}</span>
-              <span className={`text-lg sm:text-xl font-bold font-mono tabular-nums mt-1 block ${theme.primaryText}`}>
+              <span className={`text-base font-bold font-mono tabular-nums mt-1 block ${theme.primaryText}`}>
                 ₹{distAnalytics.totalRevenueBrought.toLocaleString('en-IN')}
               </span>
             </button>
             <button
               type="button"
-              onClick={() => setCurrentView('orders')}
-              className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
+              onClick={() => setMobileTab('orders')}
+              className="bg-white border border-zinc-200 rounded-2xl p-3.5 text-left active:bg-zinc-50 cursor-pointer"
             >
               <span className="text-[11px] text-zinc-500 block">
-                {lang === 'ta' ? 'தொழிற்சாலை ஆர்டர்கள்' : 'Factory Bulk Orders'}
+                {lang === 'ta' ? 'தொழிற்சாலை ஆர்டர்' : 'Factory Orders'}
               </span>
-              <span className="text-lg sm:text-xl font-bold font-mono tabular-nums text-zinc-900 mt-1 block">
+              <span className="text-base font-bold font-mono tabular-nums text-zinc-900 mt-1 block">
                 {distAnalytics.factoryPurchases.length}
               </span>
             </button>
             <button
               type="button"
-              onClick={() => setCurrentView('payments')}
-              className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
+              onClick={() => setMobileTab('payments')}
+              className="bg-white border border-zinc-200 rounded-2xl p-3.5 text-left active:bg-zinc-50 cursor-pointer"
             >
               <span className="text-[11px] text-zinc-500 block">
-                {lang === 'ta' ? 'நிலுவை கிரெடிட்' : 'Pending Dues'}
+                {lang === 'ta' ? 'நிலுவை தொகை' : 'Pending Dues'}
               </span>
-              <span className="text-lg sm:text-xl font-bold font-mono tabular-nums text-amber-700 mt-1 block">
-                ₹{(distAnalytics.factoryPendingAmount + distAnalytics.pendingCreditAmount).toLocaleString('en-IN')}
+              <span className="text-base font-bold font-mono tabular-nums text-amber-700 mt-1 block">
+                ₹{totalDues.toLocaleString('en-IN')}
               </span>
             </button>
             <button
               type="button"
-              onClick={() => setCurrentView('inventory')}
-              className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
+              onClick={() => setMobileTab('inventory')}
+              className="bg-white border border-zinc-200 rounded-2xl p-3.5 text-left active:bg-zinc-50 cursor-pointer"
             >
               <span className="text-[11px] text-zinc-500 block">
-                {lang === 'ta' ? 'கையிருப்பு பேக்குகள்' : 'Depot Stock Ready'}
+                {lang === 'ta' ? 'டிப்போ ஸ்டாக்' : 'Depot Ready'}
               </span>
-              <span className="text-lg sm:text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1 block">
+              <span className="text-base font-bold font-mono tabular-nums text-emerald-700 mt-1 block">
                 {totalDepotStockPacks.toLocaleString('en-IN')}
               </span>
             </button>
           </div>
 
-          {/* 6-Tile Quick Launcher Grid (All B2B Tools in 1 Tap) */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm sm:text-base font-bold font-display text-zinc-900">
-                {lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் செயல்பாடுகள்' : 'Partner Workspace Modules'}
-              </h3>
-              <span className="text-[11px] text-zinc-500">
-                {wholesalePacksCount > 0 ? `Cart: ${wholesalePacksCount} packs` : '1-tap access'}
-              </span>
-            </div>
-            <div className={`grid ${isMobile ? 'grid-cols-2' : 'grid-cols-2 lg:grid-cols-3'} gap-3`}>
-              {quickTiles.map((tile) => {
-                const Icon = tile.icon;
+          {/* Native B2B Quick Tools Grid */}
+          <div className="space-y-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500 px-0.5">
+              {lang === 'ta' ? 'பார்ட்னர் சேவைகள்' : 'Quick Actions'}
+            </h3>
+            <div className="grid grid-cols-2 gap-2.5">
+              {moduleItems.map((item) => {
+                const Icon = item.icon;
                 return (
                   <button
-                    key={tile.id}
+                    key={item.id}
                     type="button"
-                    onClick={() => setCurrentView(tile.id)}
-                    className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 hover:shadow-xs transition-all flex items-start gap-3 cursor-pointer"
+                    onClick={() => setMobileTab(item.id)}
+                    className="bg-white border border-zinc-200 rounded-2xl p-3 text-left flex items-center gap-2.5 active:bg-zinc-50 min-h-[60px] cursor-pointer"
                   >
-                    <span className={`w-10 h-10 rounded-xl ${theme.softBg} ${theme.primaryText} flex items-center justify-center shrink-0`}>
-                      <Icon className="w-5 h-5" />
+                    <span
+                      className={`w-9 h-9 rounded-xl ${theme.softBg} ${theme.primaryText} flex items-center justify-center shrink-0`}
+                    >
+                      <Icon className="w-4 h-4" />
                     </span>
                     <div className="min-w-0">
-                      <p className="text-xs sm:text-sm font-bold text-zinc-900 leading-snug">{tile.title}</p>
-                      <p className="text-[11px] font-mono text-zinc-500 mt-0.5 truncate">{tile.sub}</p>
+                      <p className="text-xs font-semibold text-zinc-900 leading-tight truncate">{item.title}</p>
+                      <p className="text-[10px] font-mono text-zinc-500 mt-0.5 truncate">{item.meta}</p>
                     </div>
                   </button>
                 );
@@ -1229,203 +1444,170 @@ export function DistributorPortal({
             </div>
           </div>
 
-          {/* Latest Shipment + Active Wholesale Offers */}
-          <div className={`grid ${isMobile ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-12'} gap-4`}>
-            {latestShipment && (
-              <div className={`${isMobile ? '' : 'lg:col-span-7'} bg-white border border-zinc-200 rounded-2xl p-4 sm:p-5 space-y-3`}>
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-[11px] text-zinc-500">
-                      {lang === 'ta' ? 'சமீபத்திய சரக்கு நிலை' : 'Latest Factory Dispatch'}
-                    </p>
-                    <p className={`text-sm font-bold font-mono ${theme.primaryText}`}>
-                      Order #{latestShipment.orderNumber} · {latestShipment.trackingCode || `PP-TRK-${latestShipment.orderNumber}`}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTrackedOrderNumber(latestShipment.orderNumber);
-                      setCurrentView('orders');
-                    }}
-                    className="px-3 py-1.5 text-xs font-semibold border border-zinc-300 rounded-xl hover:bg-zinc-50 cursor-pointer"
-                  >
-                    {lang === 'ta' ? 'டிராக்' : 'Track'}
-                  </button>
+          {/* Latest Factory Dispatch Card */}
+          {latestShipment && (
+            <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] text-zinc-500">
+                    {lang === 'ta' ? 'சமீபத்திய சரக்கு நிலை' : 'Latest Factory Dispatch'}
+                  </p>
+                  <p className={`text-xs font-bold font-mono truncate ${theme.primaryText}`}>
+                    Order #{latestShipment.orderNumber} ·{' '}
+                    {latestShipment.trackingCode || `PP-TRK-${latestShipment.orderNumber}`}
+                  </p>
                 </div>
-                <div className="h-2 w-full bg-zinc-100 rounded-full overflow-hidden">
-                  <div
-                    className={`h-full ${theme.primaryBg}`}
-                    style={{ width: `${STAGE_META[latestShipment.status].pct}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between text-xs text-zinc-600">
-                  <span>
-                    {lang === 'ta' ? STAGE_META[latestShipment.status].ta : STAGE_META[latestShipment.status].en}
-                  </span>
-                  <span className="font-mono tabular-nums font-semibold">
-                    ₹{latestShipment.totalAmount.toLocaleString('en-IN')}
-                  </span>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrackedOrderNumber(latestShipment.orderNumber);
+                    setMobileTab('orders');
+                  }}
+                  className="min-h-[34px] px-3 text-[11px] font-semibold border border-zinc-200 rounded-xl hover:bg-zinc-50 cursor-pointer shrink-0"
+                >
+                  {lang === 'ta' ? 'டிராக்' : 'Track'}
+                </button>
               </div>
-            )}
+              <div className="h-2 w-full bg-zinc-100 rounded-full overflow-hidden">
+                <div
+                  className={`h-full ${theme.primaryBg}`}
+                  style={{ width: `${STAGE_META[latestShipment.status].pct}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-zinc-600">
+                <span>
+                  {lang === 'ta' ? STAGE_META[latestShipment.status].ta : STAGE_META[latestShipment.status].en}
+                </span>
+                <span className="font-mono tabular-nums font-bold text-zinc-900">
+                  ₹{latestShipment.totalAmount.toLocaleString('en-IN')}
+                </span>
+              </div>
+            </div>
+          )}
 
-            <div className={`${isMobile ? '' : latestShipment ? 'lg:col-span-5' : 'lg:col-span-12'} bg-white border border-zinc-200 rounded-2xl p-4 sm:p-5 space-y-3`}>
+          {/* Active Wholesale Coupons */}
+          {distributorOffers.length > 0 && (
+            <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-2.5">
               <div className="flex items-center justify-between">
-                <h4 className="text-sm font-bold text-zinc-900 font-display">
-                  {lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் சலுகைகள்' : 'Active Wholesale Coupons'}
+                <h4 className="text-xs font-bold text-zinc-900 font-display">
+                  {lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் கூப்பன்கள்' : 'Wholesale Coupons'}
                 </h4>
                 <span className="text-[11px] font-mono text-emerald-700 font-semibold">
                   +{partnerDiscountPct}% Partner
                 </span>
               </div>
-              {distributorOffers.length === 0 ? (
-                <p className="text-xs text-zinc-500">
-                  {lang === 'ta' ? 'சிறப்பு பார்ட்னர் தள்ளுபடி செயலில் உள்ளது.' : 'Partner tier & volume slab discounts active.'}
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {distributorOffers.slice(0, 3).map((off) => (
-                    <div
-                      key={off.id}
-                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-zinc-50 border border-zinc-200 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-mono font-bold text-zinc-900">{off.code}</p>
-                        <p className="text-[11px] text-zinc-500 truncate">
-                          {lang === 'ta' ? off.titleTa : off.titleEn}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleApplyDistCoupon(off.code);
-                          setCurrentView('shop');
-                        }}
-                        className={`px-2.5 py-1 text-[11px] font-semibold text-white rounded-lg shrink-0 cursor-pointer ${theme.primaryBg}`}
-                      >
-                        {off.discountType === 'percent' ? `${off.discountValue}% OFF` : `₹${off.discountValue}`}
-                      </button>
+              <div className="space-y-2">
+                {distributorOffers.slice(0, 3).map((off) => (
+                  <div
+                    key={off.id}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#F8F7F4] border border-zinc-200/80 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-mono font-bold text-zinc-900">{off.code}</p>
+                      <p className="text-[11px] text-zinc-500 truncate">
+                        {lang === 'ta' ? off.titleTa : off.titleEn}
+                      </p>
                     </div>
-                  ))}
-                </div>
-              )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleApplyDistCoupon(off.code);
+                        setMobileTab('shop');
+                      }}
+                      className={`min-h-[34px] px-2.5 text-[11px] font-semibold text-white rounded-lg shrink-0 cursor-pointer ${theme.primaryBg}`}
+                    >
+                      {off.discountType === 'percent' ? `${off.discountValue}% OFF` : `₹${off.discountValue}`}
+                    </button>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       );
     }
 
-    if (currentView === 'shop') {
+    if (mobileTab === 'shop') {
       return (
-        <div className="space-y-4">
-          {mobileBackBar}
-          {/* Partner Banner + Prominent Logo + Special Discount Highlight */}
-          <div className={`rounded-2xl p-4 sm:p-5 text-white bg-gradient-to-br ${theme.gradientHero} space-y-3`}>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3.5">
-                <BrandLogo size="lg" showText={false} />
-                <div>
-                  <p className="text-[11px] opacity-90">{t.distRevenueBrought}</p>
-                  <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums mt-0.5">
-                    ₹{distAnalytics.totalRevenueBrought.toLocaleString('en-IN')}
-                  </p>
-                </div>
-              </div>
-              <div className="text-left sm:text-right">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold bg-white/15 px-3 py-1 rounded-lg">
-                  <BadgePercent className="w-3.5 h-3.5" />
-                  {partnerDiscountPct}% {lang === 'ta' ? 'பார்ட்னர் சிறப்பு தள்ளுபடி' : 'Partner Discount Active'}
-                </span>
-                <p className="text-[11px] opacity-90 mt-1 font-mono">
-                  {activeDist?.businessName} · {distAnalytics.pendingCreditOrders.length} credit dues
+        <div className="space-y-3.5 pb-14">
+          {mobileSubHeader(t.distWholesaleTab)}
+
+          {/* Compact Partner Tier Strip */}
+          <div className="bg-white border border-zinc-200 rounded-2xl p-3 flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className={`w-8 h-8 rounded-xl ${theme.softBg} ${theme.primaryText} flex items-center justify-center shrink-0`}>
+                <BadgePercent className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="font-semibold text-zinc-900 truncate">
+                  {partnerDiscountPct}% Partner Tier {volumeBonusPct > 0 ? `+ ${volumeBonusPct}% Slab` : ''}
+                </p>
+                <p className="text-[10px] font-mono text-zinc-500 truncate">
+                  {distributorOffers[0] ? `Code: ${distributorOffers[0].code}` : 'MOQ wholesale pricing'}
                 </p>
               </div>
             </div>
-            {distributorOffers.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/15 text-[11px]">
-                <span className="opacity-85">{lang === 'ta' ? 'சலுகை கூப்பன்கள்:' : 'Distributor Coupons:'}</span>
-                {distributorOffers.map((off) => (
-                  <span key={off.id} className="font-mono font-bold bg-black/25 px-2 py-0.5 rounded">
-                    {off.code} ({off.discountType === 'percent' ? `${off.discountValue}%` : `₹${off.discountValue}`})
+            <button
+              type="button"
+              onClick={() => setMobileTab('cart')}
+              className="text-[11px] font-mono font-bold text-zinc-800 shrink-0 underline cursor-pointer"
+            >
+              {wholesalePacksCount} packs
+            </button>
+          </div>
+
+          {/* Search Input */}
+          <div className="relative">
+            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={lang === 'ta' ? 'ஹோல்சேல் SKU / பெயர் தேடுக...' : 'Search SKU or scent...'}
+              className="w-full h-11 pl-9 pr-3 text-xs bg-white border border-zinc-200 rounded-xl"
+            />
+          </div>
+
+          {/* Horizontal Scrollable Category Filter Bar */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => setSelectedCatId('all')}
+              className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+                selectedCatId === 'all'
+                  ? `${theme.primaryBg} text-white border-transparent`
+                  : 'bg-white border-zinc-200 text-zinc-700'
+              }`}
+            >
+              {lang === 'ta' ? 'அனைத்தும்' : 'All'} ({activeProducts.length})
+            </button>
+            {activeCategories.map((cat) => {
+              const active = selectedCatId === cat.id;
+              const count = activeProducts.filter((p) => matchesProductCategory(p, cat.id, activeCategories)).length;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCatId(cat.id)}
+                  className={`min-h-[38px] px-2.5 pr-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer border transition-colors ${
+                    active
+                      ? `${theme.primaryBg} text-white border-transparent`
+                      : 'bg-white border-zinc-200 text-zinc-700'
+                  }`}
+                >
+                  <span className="w-6 h-6 rounded-lg overflow-hidden shrink-0 bg-[#EFECE6]">
+                    <ProductVisual image={cat.image} alt={cat.nameEn} className="w-full h-full" />
                   </span>
-                ))}
-              </div>
-            )}
+                  <span>
+                    {lang === 'ta' ? cat.nameTa : cat.nameEn} ({count})
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
-          {/* Search + Category Visual Grid */}
+          {/* Clean Mobile Wholesale SKU Cards */}
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="relative flex-1 min-w-[200px]">
-                <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={lang === 'ta' ? 'ஹோல்சேல் பொருட்கள் / SKU தேடுக...' : 'Search wholesale SKU or scent...'}
-                  className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-zinc-200 rounded-xl"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => (isMobile ? setMobileTab('cart') : setCartOpen(true))}
-                className={`px-3.5 py-2 text-xs font-semibold text-white rounded-xl flex items-center gap-1.5 cursor-pointer ${theme.primaryBg}`}
-              >
-                <ShoppingBag className="w-3.5 h-3.5" />
-                <span>
-                  {lang === 'ta' ? 'கூடை' : 'Bulk Cart'} ({wholesalePacksCount} · ₹{wholesaleNetTotal.toLocaleString('en-IN')})
-                </span>
-              </button>
-            </div>
-
-            {/* Category Grid View */}
-            <div className={`grid ${isMobile ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-5'} gap-2.5`}>
-              <button
-                type="button"
-                onClick={() => setSelectedCatId('all')}
-                className={`p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
-                  selectedCatId === 'all'
-                    ? `${theme.primaryBg} text-white border-transparent`
-                    : 'bg-white border-zinc-200 text-zinc-800'
-                }`}
-              >
-                <p className="text-xs font-semibold">{lang === 'ta' ? 'அனைத்தும்' : 'All SKUs'}</p>
-                <p className={`text-[10px] font-mono ${selectedCatId === 'all' ? 'text-white/80' : 'text-zinc-500'}`}>
-                  {activeProducts.length} items
-                </p>
-              </button>
-              {activeCategories.map((cat) => {
-                const active = selectedCatId === cat.id;
-                const count = activeProducts.filter((p) => matchesProductCategory(p, cat.id, activeCategories)).length;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setSelectedCatId(cat.id)}
-                    className={`p-2.5 rounded-xl border text-left flex items-center gap-2 cursor-pointer transition-colors ${
-                      active
-                        ? `${theme.primaryBg} text-white border-transparent`
-                        : 'bg-white border-zinc-200 text-zinc-800'
-                    }`}
-                  >
-                    <div className="w-8 h-8 rounded-lg overflow-hidden shrink-0 bg-[#EFECE6]">
-                      <ProductVisual image={cat.image} alt={cat.nameEn} className="w-full h-full" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold truncate">{lang === 'ta' ? cat.nameTa : cat.nameEn}</p>
-                      <p className={`text-[10px] font-mono ${active ? 'text-white/80' : 'text-zinc-500'}`}>
-                        {count} SKUs
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Wholesale Product Grid with MOQ, Wholesale vs Retail MRP, Margin & Bulk Controls */}
-          <div className={`grid ${isMobile ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-3'} gap-4`}>
             {filteredProducts.map((prod) => {
               const qty = wholesaleCart[prod.id] || 0;
               const margin = prod.retailPrice - prod.wholesalePrice;
@@ -1434,18 +1616,18 @@ export function DistributorPortal({
               return (
                 <div
                   key={prod.id}
-                  className="bg-white border border-zinc-200 rounded-xl overflow-hidden flex flex-col justify-between"
+                  className="bg-white border border-zinc-200 rounded-2xl p-3 space-y-2.5"
                 >
-                  <div className={isMobile ? 'flex gap-3 p-3' : ''}>
-                    <div className={isMobile ? 'w-24 h-24 rounded-xl overflow-hidden shrink-0 bg-[#EFECE6]' : 'aspect-[4/3] bg-[#EFECE6]'}>
+                  <div className="flex gap-3">
+                    <div className="w-20 h-20 rounded-xl overflow-hidden shrink-0 bg-[#EFECE6]">
                       <ProductVisual image={prod.image} alt={prod.nameEn} className="w-full h-full" />
                     </div>
-                    <div className={isMobile ? 'flex-1 min-w-0 space-y-1' : 'p-4 pb-2 space-y-1'}>
-                      <div className="flex items-center justify-between gap-1 text-[11px] font-mono text-zinc-500">
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-zinc-500">
                         <span>{prod.sku}</span>
-                        <span className="font-semibold text-amber-800">MOQ: {prod.minWholesaleQty}</span>
+                        <span className="font-semibold text-amber-800">MOQ {prod.minWholesaleQty}</span>
                       </div>
-                      <h3 className="text-sm font-semibold text-zinc-900 leading-snug">
+                      <h3 className="text-sm font-semibold text-zinc-900 leading-snug line-clamp-2">
                         {lang === 'ta' ? prod.nameTa : prod.nameEn}
                       </h3>
                       <p className="text-[11px] text-zinc-500">
@@ -1454,93 +1636,91 @@ export function DistributorPortal({
                     </div>
                   </div>
 
-                  <div className={isMobile ? 'px-3 pb-3 space-y-2.5' : 'px-4 pb-4 space-y-3'}>
-                    <div className="grid grid-cols-3 gap-2 py-2 border-y border-zinc-100 text-xs">
-                      <div>
-                        <span className="text-zinc-500 block text-[11px]">{t.wholesalePriceLabel}</span>
-                        <span className={`font-mono tabular-nums font-bold ${theme.primaryText}`}>
-                          ₹{prod.wholesalePrice}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-zinc-500 block text-[11px]">{t.retailPriceLabel}</span>
-                        <span className="font-mono tabular-nums text-zinc-700">₹{prod.retailPrice}</span>
-                      </div>
-                      <div>
-                        <span className="text-zinc-500 block text-[11px]">Margin</span>
-                        <span className="font-mono tabular-nums text-emerald-700 font-semibold">
-                          +₹{margin} ({marginPct}%)
-                        </span>
-                      </div>
-                    </div>
-
-                    {belowMoq && (
-                      <div className="flex items-center justify-between text-[11px] text-rose-700 bg-rose-50 px-2.5 py-1 rounded-lg">
-                        <span>Min Order Qty is {prod.minWholesaleQty}</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setWholesaleCart((p) => ({ ...p, [prod.id]: prod.minWholesaleQty }))
-                          }
-                          className="font-semibold underline cursor-pointer"
-                        >
-                          Set {prod.minWholesaleQty}
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setWholesaleCart((p) => ({
-                              ...p,
-                              [prod.id]: Math.max(0, (p[prod.id] || 0) - prod.minWholesaleQty),
-                            }))
-                          }
-                          className="px-2 py-1.5 text-[11px] font-mono border border-zinc-300 rounded-lg cursor-pointer"
-                        >
-                          -{prod.minWholesaleQty}
-                        </button>
-                        <input
-                          type="number"
-                          min={0}
-                          value={qty}
-                          onChange={(e) =>
-                            setWholesaleCart((p) => ({
-                              ...p,
-                              [prod.id]: Math.max(0, Number(e.target.value)),
-                            }))
-                          }
-                          className="w-14 px-1.5 py-1 text-center text-xs font-mono font-bold border border-zinc-300 rounded-lg"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setWholesaleCart((p) => ({
-                              ...p,
-                              [prod.id]: (p[prod.id] || 0) + prod.minWholesaleQty,
-                            }))
-                          }
-                          className={`px-2 py-1.5 text-[11px] font-mono text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
-                        >
-                          +{prod.minWholesaleQty}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setWholesaleCart((p) => ({ ...p, [prod.id]: (p[prod.id] || 0) + 100 }))
-                          }
-                          className="px-2 py-1.5 text-[11px] font-mono border border-zinc-300 rounded-lg hover:bg-zinc-50 cursor-pointer"
-                        >
-                          +100
-                        </button>
-                      </div>
-                      <span className="text-xs font-mono font-bold tabular-nums text-zinc-900">
-                        ₹{(qty * prod.wholesalePrice).toLocaleString('en-IN')}
+                  <div className="grid grid-cols-3 gap-2 py-2 border-y border-zinc-100 text-xs">
+                    <div>
+                      <span className="text-zinc-500 block text-[10px]">{t.wholesalePriceLabel}</span>
+                      <span className={`font-mono tabular-nums font-bold ${theme.primaryText}`}>
+                        ₹{prod.wholesalePrice}
                       </span>
                     </div>
+                    <div>
+                      <span className="text-zinc-500 block text-[10px]">{t.retailPriceLabel}</span>
+                      <span className="font-mono tabular-nums text-zinc-700">₹{prod.retailPrice}</span>
+                    </div>
+                    <div>
+                      <span className="text-zinc-500 block text-[10px]">Margin</span>
+                      <span className="font-mono tabular-nums text-emerald-700 font-semibold">
+                        +₹{margin} ({marginPct}%)
+                      </span>
+                    </div>
+                  </div>
+
+                  {belowMoq && (
+                    <div className="flex items-center justify-between text-[11px] text-rose-700 bg-rose-50 px-2.5 py-1.5 rounded-xl">
+                      <span>Min Order Qty is {prod.minWholesaleQty}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setWholesaleCart((p) => ({ ...p, [prod.id]: prod.minWholesaleQty }))
+                        }
+                        className="font-semibold underline cursor-pointer"
+                      >
+                        Set {prod.minWholesaleQty}
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setWholesaleCart((p) => ({
+                            ...p,
+                            [prod.id]: Math.max(0, (p[prod.id] || 0) - prod.minWholesaleQty),
+                          }))
+                        }
+                        className="min-h-[38px] px-2.5 text-xs font-mono border border-zinc-300 rounded-xl cursor-pointer active:bg-zinc-100"
+                      >
+                        -{prod.minWholesaleQty}
+                      </button>
+                      <input
+                        type="number"
+                        min={0}
+                        value={qty}
+                        onChange={(e) =>
+                          setWholesaleCart((p) => ({
+                            ...p,
+                            [prod.id]: Math.max(0, Number(e.target.value)),
+                          }))
+                        }
+                        className="w-14 h-[38px] px-1 text-center text-xs font-mono font-bold border border-zinc-300 rounded-xl"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setWholesaleCart((p) => ({
+                            ...p,
+                            [prod.id]: (p[prod.id] || 0) + prod.minWholesaleQty,
+                          }))
+                        }
+                        className={`min-h-[38px] px-2.5 text-xs font-mono text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
+                      >
+                        +{prod.minWholesaleQty}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setWholesaleCart((p) => ({ ...p, [prod.id]: (p[prod.id] || 0) + 100 }))
+                        }
+                        className="min-h-[38px] px-2 text-[11px] font-mono border border-zinc-300 rounded-xl hover:bg-zinc-50 cursor-pointer"
+                      >
+                        +100
+                      </button>
+                    </div>
+                    <span className="text-xs font-mono font-bold tabular-nums text-zinc-900">
+                      ₹{(qty * prod.wholesalePrice).toLocaleString('en-IN')}
+                    </span>
                   </div>
                 </div>
               );
@@ -1550,181 +1730,166 @@ export function DistributorPortal({
       );
     }
 
-    if (currentView === 'orders') {
+    if (mobileTab === 'orders') {
       return (
-        <div className="space-y-4">
-          {mobileBackBar}
-          <div className="bg-white border border-zinc-200 rounded-xl p-4 sm:p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-4">
-              <div>
-                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 font-display flex items-center gap-2">
-                  <Truck className={`w-5 h-5 ${theme.primaryText}`} />
-                  {t.distOrdersTab}
-                </h2>
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  {lang === 'ta'
-                    ? 'ஃபேக்டரி ஹோல்சேல் சரக்கு ஆர்டர்களை டிராக் செய்யவும், இன்வாய்ஸ் பதிவிறக்கவும்.'
-                    : 'Track bulk shipments from factory to warehouse, download wholesale invoices, and confirm receipt.'}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={orderTrackInput}
-                    onChange={(e) => setOrderTrackInput(e.target.value)}
-                    placeholder={lang === 'ta' ? 'ஆர்டர் # / டிராக்கிங்...' : 'Order # or tracking...'}
-                    className="pl-8 pr-3 py-1.5 text-xs font-mono border border-zinc-300 rounded-lg w-40"
-                  />
+        <div className="space-y-3.5">
+          {mobileSubHeader(t.distOrdersTab)}
+
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={orderTrackInput}
+                onChange={(e) => setOrderTrackInput(e.target.value)}
+                placeholder={lang === 'ta' ? 'ஆர்டர் # / டிராக்கிங்...' : 'Order # or tracking...'}
+                className="w-full h-11 pl-9 pr-3 text-xs font-mono bg-white border border-zinc-200 rounded-xl"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileTab('shop')}
+              className={`h-11 px-3.5 text-xs font-semibold text-white rounded-xl cursor-pointer shrink-0 ${theme.primaryBg}`}
+            >
+              + {lang === 'ta' ? 'ஆர்டர்' : 'Order'}
+            </button>
+          </div>
+
+          {trackedFactoryOrder && (
+            <div className={`p-3.5 rounded-2xl border ${theme.softBorder} ${theme.softBg} space-y-3`}>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className={`text-xs font-mono font-bold ${theme.primaryText}`}>
+                    Order #{trackedFactoryOrder.orderNumber} ·{' '}
+                    {trackedFactoryOrder.trackingCode || `PP-TRK-${trackedFactoryOrder.orderNumber}`}
+                  </span>
+                  <p className="text-[11px] text-zinc-600 mt-0.5">
+                    {trackedFactoryOrder.courierPartner || 'Pooja Freight Logistics'}
+                    {trackedFactoryOrder.estimatedDelivery ? ` · ETA: ${trackedFactoryOrder.estimatedDelivery}` : ''}
+                  </p>
                 </div>
+                <span className="text-xs font-mono font-bold tabular-nums text-zinc-900">
+                  ₹{trackedFactoryOrder.totalAmount.toLocaleString('en-IN')}
+                </span>
+              </div>
+
+              <div className="h-2 w-full bg-white rounded-full overflow-hidden border border-zinc-200">
+                <div
+                  className={`h-full ${theme.primaryBg} transition-all`}
+                  style={{ width: `${STAGE_META[trackedFactoryOrder.status].pct}%` }}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                {trackedFactoryOrder.timeline.map((step) => (
+                  <div
+                    key={step.stage}
+                    className={`p-2 rounded-xl border text-[11px] flex items-center justify-between ${
+                      step.completed ? 'bg-white border-emerald-300 text-zinc-900' : 'bg-white/60 border-zinc-200 text-zinc-400'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 font-medium">
+                      <CheckCircle2
+                        className={`w-3.5 h-3.5 shrink-0 ${step.completed ? 'text-emerald-600' : 'text-zinc-300'}`}
+                      />
+                      {lang === 'ta' ? step.labelTa : step.labelEn}
+                    </span>
+                    <span className="font-mono text-[10px]">{step.timestamp}</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setCurrentView('shop')}
-                  className={`px-3.5 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                  onClick={() => downloadWholesaleInvoiceHtml(trackedFactoryOrder, activeDist?.gstNumber || '')}
+                  className="flex-1 min-h-[38px] text-xs font-semibold bg-white border border-zinc-300 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  + {lang === 'ta' ? 'புதிய ஆர்டர்' : 'New Bulk Order'}
+                  <Download className="w-3.5 h-3.5" />
+                  {lang === 'ta' ? 'இன்வாய்ஸ்' : 'Invoice'}
                 </button>
+                {trackedFactoryOrder.status !== 'home_delivered' && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateOrderStage(trackedFactoryOrder.orderNumber, 'home_delivered')}
+                    className="flex-1 min-h-[38px] text-xs font-semibold bg-emerald-700 text-white rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <PackageCheck className="w-3.5 h-3.5" />
+                    {lang === 'ta' ? 'பெறப்பட்டது' : 'Mark Received'}
+                  </button>
+                )}
               </div>
             </div>
+          )}
 
-            {/* Active Tracked Shipment Timeline */}
-            {trackedFactoryOrder && (
-              <div className={`p-4 rounded-xl border ${theme.softBorder} ${theme.softBg} space-y-3`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className={`text-xs font-mono font-bold ${theme.primaryText}`}>
-                      Order #{trackedFactoryOrder.orderNumber} ·{' '}
-                      {trackedFactoryOrder.trackingCode || `PP-TRK-${trackedFactoryOrder.orderNumber}`}
-                    </span>
-                    <p className="text-xs text-zinc-600 mt-0.5">
-                      {trackedFactoryOrder.courierPartner || 'Pooja Freight Logistics'}
-                      {trackedFactoryOrder.estimatedDelivery
-                        ? ` · ETA: ${trackedFactoryOrder.estimatedDelivery}`
-                        : ''}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => downloadWholesaleInvoiceHtml(trackedFactoryOrder, activeDist?.gstNumber || '')}
-                      className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-zinc-300 rounded-lg flex items-center gap-1 cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      {lang === 'ta' ? 'இன்வாய்ஸ்' : 'Download Invoice'}
-                    </button>
-                    {trackedFactoryOrder.status !== 'home_delivered' && (
+          <div className="space-y-2.5">
+            {filteredFactoryOrders.length === 0 ? (
+              <div className="bg-white border border-zinc-200 rounded-2xl p-6 text-center text-xs text-zinc-500">
+                No matching wholesale factory orders found.
+              </div>
+            ) : (
+              filteredFactoryOrders.map((ord) => {
+                const stage = STAGE_META[ord.status];
+                return (
+                  <div key={ord.id} className="bg-white border border-zinc-200 rounded-2xl p-3.5 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className={`text-xs font-mono font-bold ${theme.primaryText}`}>
+                          Order #{ord.orderNumber} · {ord.trackingCode || `PP-TRK-${ord.orderNumber}`}
+                        </span>
+                        <p className="text-[11px] text-zinc-500 mt-0.5 line-clamp-2">
+                          {ord.items
+                            .map((i) => `${lang === 'ta' ? i.productNameTa : i.productNameEn} × ${i.qty}`)
+                            .join(' · ')}
+                        </p>
+                      </div>
+                      <span className="text-sm font-mono font-bold tabular-nums text-zinc-900 shrink-0">
+                        ₹{ord.totalAmount.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+
+                    <div className="flex justify-between text-[11px] text-zinc-600">
+                      <span>
+                        {lang === 'ta' ? stage.ta : stage.en} · {ord.paymentStatus}
+                      </span>
+                      <span className="font-mono">{stage.pct}%</span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-zinc-100">
                       <button
                         type="button"
-                        onClick={() => onUpdateOrderStage(trackedFactoryOrder.orderNumber, 'home_delivered')}
-                        className="px-2.5 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg flex items-center gap-1 cursor-pointer"
+                        onClick={() => setTrackedOrderNumber(ord.orderNumber)}
+                        className="min-h-[36px] text-[11px] font-semibold border border-zinc-200 rounded-xl cursor-pointer"
                       >
-                        <PackageCheck className="w-3.5 h-3.5" />
-                        {lang === 'ta' ? 'ஸ்டாக் பெறப்பட்டது' : 'Mark Received'}
+                        {t.trackOrder}
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => setInvoiceModalOrder(ord)}
+                        className="min-h-[36px] text-[11px] font-semibold border border-zinc-200 rounded-xl flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Receipt className="w-3 h-3" />
+                        {lang === 'ta' ? 'பில்' : 'Invoice'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleReorderFactoryOrder(ord)}
+                        className="min-h-[36px] text-[11px] font-semibold border border-zinc-200 rounded-xl flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        {t.reorder}
+                      </button>
+                    </div>
                   </div>
-                </div>
-
-                <div className="h-2 w-full bg-white rounded-full overflow-hidden border border-zinc-200">
-                  <div
-                    className={`h-full ${theme.primaryBg} transition-all`}
-                    style={{ width: `${STAGE_META[trackedFactoryOrder.status].pct}%` }}
-                  />
-                </div>
-
-                <div className={`grid ${isMobile ? 'grid-cols-1 gap-1.5' : 'grid-cols-5 gap-2'}`}>
-                  {trackedFactoryOrder.timeline.map((step) => (
-                    <div
-                      key={step.stage}
-                      className={`p-2 rounded-lg border text-[11px] flex ${
-                        isMobile ? 'items-center justify-between' : 'flex-col gap-1'
-                      } ${step.completed ? 'bg-white border-emerald-300 text-zinc-900' : 'bg-white/60 border-zinc-200 text-zinc-400'}`}
-                    >
-                      <span className="flex items-center gap-1.5 font-medium">
-                        <CheckCircle2
-                          className={`w-3.5 h-3.5 shrink-0 ${step.completed ? 'text-emerald-600' : 'text-zinc-300'}`}
-                        />
-                        {lang === 'ta' ? step.labelTa : step.labelEn}
-                      </span>
-                      <span className="font-mono text-[10px]">{step.timestamp}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {filteredFactoryOrders.length === 0 ? (
-              <p className="text-sm text-zinc-500 py-8 text-center">No matching wholesale factory orders found.</p>
-            ) : (
-              <div className="space-y-3">
-                {filteredFactoryOrders.map((ord) => {
-                  const stage = STAGE_META[ord.status];
-                  return (
-                    <div key={ord.id} className="border border-zinc-200 rounded-xl p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <span className={`text-sm font-mono font-bold ${theme.primaryText}`}>
-                            Order #{ord.orderNumber} · {ord.trackingCode || `PP-TRK-${ord.orderNumber}`}
-                          </span>
-                          <p className="text-xs text-zinc-500 mt-0.5">
-                            {ord.items
-                              .map((i) => `${lang === 'ta' ? i.productNameTa : i.productNameEn} × ${i.qty}`)
-                              .join(' · ')}
-                          </p>
-                          {ord.discountAmount && ord.discountAmount > 0 && (
-                            <p className="text-[11px] text-emerald-700 font-medium mt-0.5">
-                              Saved ₹{ord.discountAmount.toLocaleString('en-IN')} ({ord.couponCode})
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-mono font-bold tabular-nums text-zinc-900">
-                            ₹{ord.totalAmount.toLocaleString('en-IN')}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setTrackedOrderNumber(ord.orderNumber)}
-                            className="px-2.5 py-1.5 text-xs font-medium border border-zinc-300 rounded-lg hover:bg-zinc-50 cursor-pointer"
-                          >
-                            {t.trackOrder}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setInvoiceModalOrder(ord)}
-                            className="px-2.5 py-1.5 text-xs font-medium border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center gap-1 cursor-pointer"
-                          >
-                            <Receipt className="w-3 h-3" />
-                            {lang === 'ta' ? 'இன்வாய்ஸ்' : 'Invoice'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleReorderFactoryOrder(ord)}
-                            className="px-2.5 py-1.5 text-xs font-medium border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center gap-1 cursor-pointer"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            {t.reorder}
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="flex justify-between text-[11px] font-medium pt-2 border-t border-zinc-100">
-                        <span className="text-zinc-700">
-                          {lang === 'ta' ? stage.ta : stage.en} · {ord.paymentMethod} ({ord.paymentStatus})
-                        </span>
-                        <span className="font-mono text-zinc-500">{stage.pct}%</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                );
+              })
             )}
           </div>
         </div>
       );
     }
 
-    if (currentView === 'payments') {
+    if (mobileTab === 'payments') {
       const totalPaidAmt = distAnalytics.allPaymentOrders
         .filter((o) => o.paymentStatus === 'Paid')
         .reduce((s, o) => s + o.totalAmount, 0);
@@ -1733,208 +1898,157 @@ export function DistributorPortal({
         .reduce((s, o) => s + o.totalAmount, 0);
 
       return (
-        <div className="space-y-4">
-          {mobileBackBar}
-          <div className={`grid ${isMobile ? 'grid-cols-1' : 'grid-cols-3'} gap-3`}>
-            <div className="bg-white border border-zinc-200 rounded-xl p-4">
-              <p className="text-xs text-zinc-500">{lang === 'ta' ? 'செலுத்தப்பட்ட / வசூலான தொகை' : 'Settled Payments'}</p>
-              <p className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
+        <div className="space-y-3.5">
+          {mobileSubHeader(t.distPaymentsTab)}
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="bg-white border border-zinc-200 rounded-2xl p-3">
+              <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'செலுத்தியது' : 'Settled'}</p>
+              <p className="text-base font-bold font-mono tabular-nums text-emerald-700 mt-0.5">
                 ₹{totalPaidAmt.toLocaleString('en-IN')}
               </p>
             </div>
-            <div className="bg-white border border-amber-200 rounded-xl p-4">
-              <p className="text-xs text-amber-800">{lang === 'ta' ? 'நிலுவையில் உள்ள கடன்/பில்' : 'Pending Credit / Dues'}</p>
-              <p className="text-xl font-bold font-mono tabular-nums text-amber-700 mt-1">
+            <div className="bg-white border border-amber-200 rounded-2xl p-3">
+              <p className="text-[11px] text-amber-800">{lang === 'ta' ? 'நிலுவை' : 'Pending Dues'}</p>
+              <p className="text-base font-bold font-mono tabular-nums text-amber-700 mt-0.5">
                 ₹{totalPendingAmt.toLocaleString('en-IN')}
-              </p>
-            </div>
-            <div className="bg-white border border-zinc-200 rounded-xl p-4">
-              <p className="text-xs text-zinc-500">{lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் தள்ளுபடி சேமிப்பு' : 'Wholesale Discounts Saved'}</p>
-              <p className={`text-xl font-bold font-mono tabular-nums mt-1 ${theme.primaryText}`}>
-                ₹{distAnalytics.totalDiscountsSaved.toLocaleString('en-IN')}
               </p>
             </div>
           </div>
 
-          <div className="bg-white border border-zinc-200 rounded-xl p-4 sm:p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 font-display">
-                  {t.distPaymentsTab}
-                </h2>
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  {lang === 'ta'
-                    ? 'அனைத்து ஹோல்சேல் மற்றும் விற்பனை பேமெண்ட் வரலாறு + GST இன்வாய்ஸ் பதிவிறக்கம்.'
-                    : 'Complete payment history across Factory Purchases & Buyer Sales, plus downloadable GST wholesale invoices.'}
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-1 p-1 bg-zinc-100 rounded-lg">
-                {(
-                  [
-                    { id: 'all', label: 'All' },
-                    { id: 'factory', label: 'Factory Buys' },
-                    { id: 'outbound', label: 'Buyer Collections' },
-                    { id: 'pending', label: 'Pending' },
-                  ] as const
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setPaymentFilter(f.id)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
-                      paymentFilter === f.id ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'factory', label: 'Factory Buys' },
+                { id: 'outbound', label: 'Collections' },
+                { id: 'pending', label: 'Pending' },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setPaymentFilter(f.id)}
+                className={`min-h-[36px] px-3 text-xs font-semibold rounded-xl border whitespace-nowrap shrink-0 cursor-pointer ${
+                  paymentFilter === f.id
+                    ? `${theme.primaryBg} text-white border-transparent`
+                    : 'bg-white border-zinc-200 text-zinc-700'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
 
-            <div className="space-y-2.5">
-              {filteredPaymentOrders.map((ord) => {
-                const isFactory = ord.channel === 'manufacturer_to_distributor';
-                return (
-                  <div
-                    key={ord.id}
-                    className="border border-zinc-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
+          <div className="space-y-2.5">
+            {filteredPaymentOrders.map((ord) => {
+              const isFactory = ord.channel === 'manufacturer_to_distributor';
+              return (
+                <div key={ord.id} className="bg-white border border-zinc-200 rounded-2xl p-3.5 space-y-2.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
                         <span className={`font-mono font-bold ${theme.primaryText}`}>#{ord.orderNumber}</span>
-                        <span className="font-semibold text-zinc-900">
-                          {isFactory ? 'Factory Purchase' : `Sale to ${ord.buyerName}`}
-                        </span>
                         <span
-                          className={`px-2 py-0.5 text-[10px] font-semibold rounded ${
-                            ord.paymentStatus === 'Paid'
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-amber-50 text-amber-800'
+                          className={`text-[10px] font-semibold ${
+                            ord.paymentStatus === 'Paid' ? 'text-emerald-700' : 'text-amber-700'
                           }`}
                         >
                           {ord.paymentStatus}
                         </span>
                       </div>
-                      <p className="text-[11px] text-zinc-500 font-mono">
+                      <p className="font-semibold text-zinc-900 truncate mt-0.5">
+                        {isFactory ? 'Factory Purchase' : `Sale to ${ord.buyerName}`}
+                      </p>
+                      <p className="text-[11px] font-mono text-zinc-500">
                         {ord.paymentMethod}
-                        {ord.paymentRef ? ` · Ref: ${ord.paymentRef}` : ''} ·{' '}
+                        {ord.paymentRef ? ` · ${ord.paymentRef}` : ''} ·{' '}
                         {new Date(ord.createdAt).toLocaleDateString('en-IN')}
                       </p>
                     </div>
+                    <span className="text-sm font-mono font-bold tabular-nums text-zinc-900 shrink-0">
+                      ₹{ord.totalAmount.toLocaleString('en-IN')}
+                    </span>
+                  </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-mono font-bold tabular-nums text-zinc-900">
-                        ₹{ord.totalAmount.toLocaleString('en-IN')}
-                      </span>
-                      {ord.paymentStatus === 'Pending' && (
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="text"
-                            placeholder="UTR / Ref"
-                            value={paymentRefDrafts[ord.id] || ''}
-                            onChange={(e) =>
-                              setPaymentRefDrafts((p) => ({ ...p, [ord.id]: e.target.value }))
-                            }
-                            className="w-24 px-2 py-1 text-[11px] font-mono border border-zinc-300 rounded-lg"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onMarkOrderPaid(
-                                ord.orderNumber,
-                                paymentRefDrafts[ord.id]?.trim() || `UTR-${ord.orderNumber}`
-                              )
-                            }
-                            className="px-2.5 py-1 text-[11px] font-semibold bg-emerald-700 text-white rounded-lg cursor-pointer"
-                          >
-                            {isFactory ? 'Pay Due' : 'Collect'}
-                          </button>
-                        </div>
-                      )}
+                  {ord.paymentStatus === 'Pending' && (
+                    <div className="flex items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        placeholder="UTR / Ref"
+                        value={paymentRefDrafts[ord.id] || ''}
+                        onChange={(e) => setPaymentRefDrafts((p) => ({ ...p, [ord.id]: e.target.value }))}
+                        className="flex-1 min-h-[38px] px-2.5 text-xs font-mono border border-zinc-300 rounded-xl"
+                      />
                       <button
                         type="button"
-                        onClick={() => downloadWholesaleInvoiceHtml(ord, activeDist?.gstNumber || '')}
-                        className="px-2.5 py-1 text-[11px] font-semibold border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center gap-1 cursor-pointer"
+                        onClick={() =>
+                          onMarkOrderPaid(
+                            ord.orderNumber,
+                            paymentRefDrafts[ord.id]?.trim() || `UTR-${ord.orderNumber}`
+                          )
+                        }
+                        className="min-h-[38px] px-3 text-xs font-semibold bg-emerald-700 text-white rounded-xl cursor-pointer shrink-0"
                       >
-                        <Download className="w-3 h-3" />
-                        Invoice
+                        {isFactory ? 'Pay Due' : 'Collect'}
                       </button>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => downloadWholesaleInvoiceHtml(ord, activeDist?.gstNumber || '')}
+                    className="w-full min-h-[36px] text-xs font-semibold border border-zinc-200 rounded-xl flex items-center justify-center gap-1.5 hover:bg-zinc-50 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download Invoice
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
       );
     }
 
-    if (currentView === 'sales_desk') {
+    if (mobileTab === 'sales_desk') {
       return (
-        <div className="space-y-4">
-          {mobileBackBar}
-          <div className="bg-white border border-zinc-200 rounded-xl p-4 sm:p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 pb-4">
-            <div>
-              <h2 className="text-base sm:text-lg font-semibold text-zinc-900 font-display">{t.distSalesDeskTab}</h2>
-              <p className="text-xs text-zinc-500 mt-1">
-                {lang === 'ta'
-                  ? 'கஸ்டமர்களுக்கு ரீடெய்ல் விலையிலும், சப்-டிஸ்ட்ரிபியூட்டர்களுக்கு ஹோல்சேல் விலையிலும் விற்பனை பதிவு செய்யவும்.'
-                  : 'Sell to Customers at Retail price or Sub-Distributors at Wholesale price with live profit calculation.'}
-              </p>
-            </div>
-            <div className="flex items-center gap-1 p-1 bg-zinc-100 rounded-lg">
-              <button
-                type="button"
-                onClick={() => {
-                  setSaleTarget('customer_retail');
-                  setSalePaymentMode('UPI');
-                  setSaleBuyerName('Sri Ganesh Pooja Stores');
-                }}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                  saleTarget === 'customer_retail' ? `${theme.primaryBg} text-white` : 'text-zinc-700'
-                }`}
-              >
-                {t.sellToCustomer}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSaleTarget('subdist_wholesale');
-                  setSalePaymentMode('Credit 15 Days');
-                  setSaleBuyerName('Theni Pandian Pooja Wholesale');
-                }}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                  saleTarget === 'subdist_wholesale' ? `${theme.primaryBg} text-white` : 'text-zinc-700'
-                }`}
-              >
-                {t.sellToDistributor}
-              </button>
-            </div>
+        <div className="space-y-3.5">
+          {mobileSubHeader(t.distSalesDeskTab)}
+
+          <div className={`p-3 rounded-2xl border ${theme.softBorder} ${theme.softBg} text-xs space-y-1`}>
+            <p className="font-bold text-zinc-900">
+              {t.sellToSubDistributor} · {lang === 'ta' ? 'ஹோல்சேல் பில்லிங்' : 'Wholesale Billing Only'}
+            </p>
+            <p className="text-[11px] text-zinc-600">
+              {lang === 'ta'
+                ? 'டிஸ்ட்ரிபியூட்டர்கள் சப்-டிஸ்ட்ரிபியூட்டர்கள் & கடைகளுக்கு மட்டுமே ஹோல்சேல் விலையில் விற்பனை செய்ய முடியும்.'
+                : 'Distributors supply wholesale exclusively to approved Sub-Distributors, Supermarkets & Retail Shops.'}
+            </p>
           </div>
 
           {lastCreatedInvoice && (
-            <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-300 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs text-emerald-900 font-medium">
-                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+            <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-300 space-y-2 text-xs">
+              <div className="flex items-center gap-2 text-emerald-900 font-semibold">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
                 <span>
-                  Invoice #{lastCreatedInvoice.orderNumber} recorded for {lastCreatedInvoice.buyerName} · ₹
+                  Invoice #{lastCreatedInvoice.orderNumber} · ₹
                   {lastCreatedInvoice.totalAmount.toLocaleString('en-IN')}
                 </span>
               </div>
-              <div className="flex items-center gap-2 no-print">
+              <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => downloadWholesaleInvoiceHtml(lastCreatedInvoice, activeDist?.gstNumber || '')}
-                  className="px-3 py-1.5 text-xs font-semibold bg-white border border-emerald-300 rounded-lg flex items-center gap-1 cursor-pointer"
+                  className="flex-1 min-h-[36px] text-xs font-semibold bg-white border border-emerald-300 rounded-xl flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Download Invoice
+                  Invoice
                 </button>
                 <button
                   type="button"
                   onClick={() => setInvoiceModalOrder(lastCreatedInvoice)}
-                  className="px-3 py-1.5 text-xs font-semibold bg-white border border-emerald-300 rounded-lg flex items-center gap-1 cursor-pointer"
+                  className="flex-1 min-h-[36px] text-xs font-semibold bg-white border border-emerald-300 rounded-xl flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   Print
@@ -1943,25 +2057,32 @@ export function DistributorPortal({
             </div>
           )}
 
-          <form onSubmit={handleRecordDistributorSale} className={`grid grid-cols-1 ${isMobile ? '' : 'lg:grid-cols-12'} gap-5`}>
-            <div className={`${isMobile ? '' : 'lg:col-span-7'} space-y-2.5`}>
+          <form onSubmit={handleRecordDistributorSale} className="space-y-3.5">
+            <div className="space-y-2">
               {activeProducts.map((prod) => {
-                const rate = saleTarget === 'customer_retail' ? prod.retailPrice : prod.wholesalePrice;
+                const rate = prod.wholesalePrice;
                 const qty = saleItems[prod.id] || 0;
                 return (
                   <div
                     key={prod.id}
-                    className="flex items-center justify-between gap-3 p-3 border border-zinc-200 rounded-lg"
+                    className="bg-white border border-zinc-200 rounded-2xl p-3 flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
-                      <p className="text-xs sm:text-sm font-medium text-zinc-900 truncate">
+                      <p className="text-xs font-semibold text-zinc-900 truncate">
                         {lang === 'ta' ? prod.nameTa : prod.nameEn}
                       </p>
-                      <p className="text-[11px] text-zinc-500 font-mono tabular-nums">
-                        {saleTarget === 'customer_retail' ? 'Retail MRP' : 'Wholesale'}: ₹{rate}
-                      </p>
+                      <p className="text-[11px] font-mono text-zinc-500">Wholesale: ₹{rate}</p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSaleItems((p) => ({ ...p, [prod.id]: Math.max(0, (p[prod.id] || 0) - 5) }))
+                        }
+                        className="w-8 h-8 rounded-lg border border-zinc-300 flex items-center justify-center cursor-pointer"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
                       <input
                         type="number"
                         min={0}
@@ -1969,45 +2090,68 @@ export function DistributorPortal({
                         onChange={(e) =>
                           setSaleItems((p) => ({ ...p, [prod.id]: Math.max(0, Number(e.target.value)) }))
                         }
-                        className="w-16 px-2 py-1.5 text-xs font-mono tabular-nums border border-zinc-300 rounded-lg text-right"
+                        className="w-12 h-8 text-center text-xs font-mono font-bold border border-zinc-300 rounded-lg"
                       />
-                      <span className="w-20 text-right text-xs font-mono tabular-nums font-semibold">
-                        ₹{(qty * rate).toLocaleString('en-IN')}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSaleItems((p) => ({ ...p, [prod.id]: (p[prod.id] || 0) + 5 }))
+                        }
+                        className={`w-8 h-8 rounded-lg text-white flex items-center justify-center cursor-pointer ${theme.primaryBg}`}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
                 );
               })}
             </div>
 
-            <div className={`${isMobile ? '' : 'lg:col-span-5'} ${theme.softBg} border ${theme.softBorder} rounded-xl p-4 space-y-3`}>
-              <h4 className="text-sm font-semibold text-zinc-900">
-                {saleTarget === 'customer_retail' ? 'Customer Billing Details' : 'Sub-Distributor Details'}
-              </h4>
-              <div className="flex flex-wrap gap-1.5">
-                {SAVED_B2B_BUYERS.map((b) => (
-                  <button
-                    key={b.name}
-                    type="button"
-                    onClick={() => {
-                      setSaleBuyerName(b.name);
-                      setSaleBuyerPhone(b.phone);
-                      setSaleBuyerAddress(b.address);
-                      setSaleTarget(b.type);
-                    }}
-                    className="px-2 py-1 text-[11px] bg-white border border-zinc-200 rounded-md hover:border-zinc-400 cursor-pointer"
-                  >
-                    {b.name.split(' ').slice(0, 2).join(' ')}
-                  </button>
-                ))}
+            <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-zinc-900">
+                  {lang === 'ta' ? 'சப்-டிஸ்ட்ரிபியூட்டர் / கடை தேர்வு' : 'Select Approved Sub-Distributor / Shop'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddSubDistOpen(true);
+                    setMobileTab('sub_distributors');
+                  }}
+                  className={`text-[11px] font-semibold cursor-pointer ${theme.primaryText}`}
+                >
+                  + {lang === 'ta' ? 'புதிய கடை' : 'Add Shop'}
+                </button>
+              </div>
+              <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                {approvedSubDists.map((shop) => {
+                  const selected = saleBuyerId === shop.id;
+                  return (
+                    <button
+                      key={shop.id}
+                      type="button"
+                      onClick={() => selectSubDistForSale(shop)}
+                      className={`min-h-[34px] px-2.5 text-[11px] rounded-lg whitespace-nowrap shrink-0 border cursor-pointer ${
+                        selected
+                          ? `${theme.primaryBg} text-white border-transparent font-semibold`
+                          : 'bg-[#F8F7F4] border-zinc-200 text-zinc-800'
+                      }`}
+                    >
+                      {(shop.businessName || shop.name).split(' ').slice(0, 3).join(' ')}
+                    </button>
+                  );
+                })}
               </div>
               <input
                 required
                 type="text"
                 value={saleBuyerName}
-                onChange={(e) => setSaleBuyerName(e.target.value)}
-                placeholder="Buyer Name"
-                className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-lg bg-white"
+                onChange={(e) => {
+                  setSaleBuyerId('');
+                  setSaleBuyerName(e.target.value);
+                }}
+                placeholder={lang === 'ta' ? 'கடை / சப்-டிஸ்ட்ரிபியூட்டர் பெயர்' : 'Shop / Sub-Distributor Name'}
+                className="w-full h-10 px-3 text-xs border border-zinc-300 rounded-xl"
               />
               <input
                 required
@@ -2015,15 +2159,15 @@ export function DistributorPortal({
                 value={saleBuyerPhone}
                 onChange={(e) => setSaleBuyerPhone(e.target.value)}
                 placeholder="Phone"
-                className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-lg bg-white"
+                className="w-full h-10 px-3 text-xs border border-zinc-300 rounded-xl"
               />
               <input
                 required
                 type="text"
                 value={saleBuyerAddress}
                 onChange={(e) => setSaleBuyerAddress(e.target.value)}
-                placeholder="Address"
-                className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-lg bg-white"
+                placeholder="Shop / Office Delivery Address"
+                className="w-full h-10 px-3 text-xs border border-zinc-300 rounded-xl"
               />
               <div className="grid grid-cols-2 gap-2">
                 <select
@@ -2033,132 +2177,323 @@ export function DistributorPortal({
                       e.target.value as 'UPI' | 'Cash on Delivery' | 'Bank Transfer' | 'Credit 15 Days'
                     )
                   }
-                  className="w-full px-2.5 py-2 text-xs border border-zinc-300 rounded-lg bg-white"
+                  className="h-10 px-2.5 text-xs border border-zinc-300 rounded-xl bg-white"
                 >
-                  <option value="UPI">UPI</option>
-                  <option value="Bank Transfer">Bank Transfer</option>
-                  <option value="Cash on Delivery">Cash</option>
                   <option value="Credit 15 Days">Credit 15 Days</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="UPI">UPI</option>
+                  <option value="Cash on Delivery">Cash</option>
                 </select>
                 <select
                   value={saleDiscountPct}
                   onChange={(e) => setSaleDiscountPct(Number(e.target.value))}
-                  className="w-full px-2.5 py-2 text-xs border border-zinc-300 rounded-lg bg-white"
+                  className="h-10 px-2.5 text-xs border border-zinc-300 rounded-xl bg-white"
                 >
                   <option value={0}>0% Disc</option>
                   <option value={5}>5% Trade Off</option>
                   <option value={10}>10% Bulk Off</option>
                 </select>
               </div>
-              <div className="pt-2 border-t border-zinc-200 space-y-1 text-xs">
+
+              <div className="pt-2 border-t border-zinc-100 space-y-1 text-xs">
                 <div className="flex justify-between text-zinc-600">
-                  <span>Estimated Net Profit</span>
+                  <span>Estimated Trade Margin</span>
                   <span className="font-mono font-semibold text-emerald-700">
                     +₹{saleEstProfit.toLocaleString('en-IN')}
                   </span>
                 </div>
-                <div className="flex items-center justify-between pt-1">
-                  <span className="text-sm font-medium text-zinc-700">Invoice Total</span>
-                  <span className={`text-xl font-bold font-mono tabular-nums ${theme.primaryText}`}>
+                <div className="flex justify-between items-center pt-1">
+                  <span className="font-semibold text-zinc-800">Wholesale Invoice Total</span>
+                  <span className={`text-lg font-bold font-mono tabular-nums ${theme.primaryText}`}>
                     ₹{saleTotal.toLocaleString('en-IN')}
                   </span>
                 </div>
               </div>
+
               <button
                 type="submit"
                 disabled={submitting || saleTotal === 0}
-                className={`w-full py-2.5 text-white text-sm font-semibold rounded-lg cursor-pointer ${theme.primaryBg} ${theme.primaryHover}`}
+                className={`w-full h-11 text-white text-xs font-semibold rounded-xl cursor-pointer disabled:opacity-50 ${theme.primaryBg}`}
               >
-                {submitting ? '...' : lang === 'ta' ? 'விற்பனை பில் உருவாக்கு' : 'Confirm Sale Invoice'}
+                {submitting ? '...' : lang === 'ta' ? 'ஹோல்சேல் பில் உருவாக்கு' : 'Confirm Sub-Distributor Invoice'}
               </button>
             </div>
           </form>
+        </div>
+      );
+    }
+
+    if (mobileTab === 'sub_distributors') {
+      return (
+        <div className="space-y-3.5">
+          {mobileSubHeader(t.distSubDistributorsTab)}
+
+          <div className="flex items-center justify-between gap-2 bg-white border border-zinc-200 rounded-2xl p-3.5 text-xs">
+            <div>
+              <p className="font-bold text-zinc-900">
+                {approvedSubDists.length} {lang === 'ta' ? 'அங்கீகரிக்கப்பட்ட கடைகள்' : 'Approved Shops'}
+              </p>
+              <p className="text-[11px] text-zinc-500">
+                {pendingSubDists.length} {lang === 'ta' ? 'ஒப்புதல் நிலுவையில்' : 'pending approval'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAddSubDistOpen((v) => !v)}
+              className={`min-h-[38px] px-3 text-xs font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
+            >
+              {addSubDistOpen ? (lang === 'ta' ? 'மூடு' : 'Close') : `+ ${lang === 'ta' ? 'சேர்க்க' : 'Add Shop'}`}
+            </button>
+          </div>
+
+          {subDistMsg && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-medium">
+              {subDistMsg}
+            </div>
+          )}
+
+          {addSubDistOpen && (
+            <form onSubmit={handleAddSubDistributor} className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-2.5 text-xs">
+              <h3 className="font-bold text-zinc-900">
+                {lang === 'ta' ? 'புதிய சப்-டிஸ்ட்ரிபியூட்டர் / கடை சேர்க்க' : 'Onboard Sub-Distributor / Retail Shop'}
+              </h3>
+              <input
+                required
+                value={newSubDistForm.businessName}
+                onChange={(e) => setNewSubDistForm((p) => ({ ...p, businessName: e.target.value }))}
+                placeholder="Shop / Supermarket Name *"
+                className="w-full h-10 px-3 border border-zinc-300 rounded-xl"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={newSubDistForm.businessType}
+                  onChange={(e) => setNewSubDistForm((p) => ({ ...p, businessType: e.target.value }))}
+                  className="h-10 px-2.5 border border-zinc-300 rounded-xl bg-white"
+                >
+                  <option value="Retail Pooja Store">Retail Pooja Store</option>
+                  <option value="Supermarket">Supermarket</option>
+                  <option value="Sub-Distributor Wholesale">Sub-Distributor Wholesale</option>
+                  <option value="General Provision Store">General Provision Store</option>
+                </select>
+                <input
+                  value={newSubDistForm.name}
+                  onChange={(e) => setNewSubDistForm((p) => ({ ...p, name: e.target.value }))}
+                  placeholder="Owner Name"
+                  className="h-10 px-3 border border-zinc-300 rounded-xl"
+                />
+                <input
+                  required
+                  type="tel"
+                  value={newSubDistForm.phone}
+                  onChange={(e) => setNewSubDistForm((p) => ({ ...p, phone: e.target.value }))}
+                  placeholder="Phone *"
+                  className="h-10 px-3 border border-zinc-300 rounded-xl"
+                />
+                <input
+                  value={newSubDistForm.city}
+                  onChange={(e) => setNewSubDistForm((p) => ({ ...p, city: e.target.value }))}
+                  placeholder="City"
+                  className="h-10 px-3 border border-zinc-300 rounded-xl"
+                />
+              </div>
+              <input
+                value={newSubDistForm.address}
+                onChange={(e) => setNewSubDistForm((p) => ({ ...p, address: e.target.value }))}
+                placeholder="Shop / Office Address"
+                className="w-full h-10 px-3 border border-zinc-300 rounded-xl"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  value={newSubDistForm.gstNumber}
+                  onChange={(e) => setNewSubDistForm((p) => ({ ...p, gstNumber: e.target.value }))}
+                  placeholder="GSTIN (Optional)"
+                  className="h-10 px-3 border border-zinc-300 rounded-xl font-mono"
+                />
+                <input
+                  value={newSubDistForm.tradeLicenseNo}
+                  onChange={(e) => setNewSubDistForm((p) => ({ ...p, tradeLicenseNo: e.target.value }))}
+                  placeholder="Shop License No."
+                  className="h-10 px-3 border border-zinc-300 rounded-xl font-mono"
+                />
+              </div>
+              <button
+                type="submit"
+                className={`w-full h-10 text-white font-semibold rounded-xl cursor-pointer ${theme.primaryBg}`}
+              >
+                {lang === 'ta' ? 'கடையை சேர்த்து அங்கீகரி' : 'Save & Approve Sub-Distributor'}
+              </button>
+            </form>
+          )}
+
+          {pendingSubDists.length > 0 && (
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-bold text-indigo-900 uppercase tracking-wide px-0.5">
+                {lang === 'ta' ? 'ஒப்புதல் காத்திருப்போர்' : 'Pending Approval Requests'} ({pendingSubDists.length})
+              </h3>
+              {pendingSubDists.map((u) => (
+                <div key={u.id} className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-3.5 space-y-2 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-bold text-zinc-900">{u.businessName || u.name}</p>
+                      <p className="text-[11px] text-indigo-900">
+                        {u.businessType || 'Retail Shop'} · {u.city}
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-semibold text-indigo-800">{t.pendingApproval}</span>
+                  </div>
+                  <p className="text-[11px] text-zinc-700">
+                    {u.name} · {u.phone} {u.email ? `· ${u.email}` : ''}
+                  </p>
+                  <p className="text-[11px] text-zinc-600">{u.address}</p>
+                  <p className="text-[11px] font-mono text-zinc-600">
+                    GSTIN: {u.gstNumber || 'Unregistered'} · Lic: {u.tradeLicenseNo || 'N/A'}
+                  </p>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onVerifyUser(u.id, 'approve')}
+                      className="flex-1 min-h-[38px] bg-emerald-700 text-white font-semibold rounded-xl cursor-pointer"
+                    >
+                      {lang === 'ta' ? 'சரிபார்த்து ஏற்றுக்கொள்' : 'Approve Shop'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onVerifyUser(u.id, 'reject', subDistRejectDrafts[u.id] || 'Incomplete shop verification')
+                      }
+                      className="min-h-[38px] px-3 bg-white border border-rose-300 text-rose-700 font-semibold rounded-xl cursor-pointer"
+                    >
+                      {lang === 'ta' ? 'நிராகரி' : 'Reject'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            <h3 className="text-xs font-bold text-zinc-700 uppercase tracking-wide px-0.5">
+              {lang === 'ta' ? 'அங்கீகரிக்கப்பட்ட சப்-டிஸ்ட்ரிபியூட்டர்கள் & கடைகள்' : 'Approved Network Shops'}
+            </h3>
+            {approvedSubDists.map((u) => {
+              const shopOrders = distAnalytics.mySubDistSales.filter(
+                (o) => o.buyerId === u.id || o.buyerName === (u.businessName || u.name)
+              );
+              const spent = shopOrders.reduce((s, o) => s + o.totalAmount, 0);
+              const due = shopOrders.filter((o) => o.paymentStatus === 'Pending').reduce((s, o) => s + o.totalAmount, 0);
+              return (
+                <div key={u.id} className="bg-white border border-zinc-200 rounded-2xl p-3.5 space-y-2 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-zinc-900 truncate">{u.businessName || u.name}</p>
+                      <p className="text-[11px] text-zinc-500">
+                        {u.businessType || 'Retail Shop'} · {u.city}
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-semibold text-emerald-700 shrink-0">Approved</span>
+                  </div>
+                  <p className="text-[11px] text-zinc-600">
+                    {u.name} · {u.phone}
+                  </p>
+                  <p className="text-[11px] text-zinc-500">{u.address}</p>
+                  <div className="flex items-center justify-between pt-2 border-t border-zinc-100 font-mono text-[11px]">
+                    <span>
+                      Orders: {shopOrders.length} · ₹{spent.toLocaleString('en-IN')}
+                    </span>
+                    {due > 0 && <span className="text-amber-700 font-bold">Due ₹{due.toLocaleString('en-IN')}</span>}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      selectSubDistForSale(u);
+                      setMobileTab('sales_desk');
+                    }}
+                    className={`w-full min-h-[38px] text-white font-semibold rounded-xl cursor-pointer ${theme.primaryBg}`}
+                  >
+                    {lang === 'ta' ? 'ஹோல்சேல் பில் போடு' : 'Bill Wholesale Order'}
+                  </button>
+                </div>
+              );
+            })}
+            {rejectedSubDists.length > 0 && (
+              <p className="text-[11px] text-zinc-500 px-1">
+                {rejectedSubDists.length} rejected application(s) archived.
+              </p>
+            )}
           </div>
         </div>
       );
     }
 
-    if (currentView === 'inventory') {
+    if (mobileTab === 'inventory') {
       return (
-        <div className="space-y-4">
-          {mobileBackBar}
-          <div className="bg-white border border-zinc-200 rounded-xl p-4 sm:p-6 space-y-4">
-            <div>
-              <h2 className="text-base sm:text-lg font-semibold text-zinc-900 font-display">
-                {lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் குடோன் கையிருப்பு' : 'My Warehouse Stock Inventory'}
-              </h2>
-              <p className="text-xs text-zinc-500 mt-0.5">
-                {lang === 'ta'
-                  ? 'குறைவான கையிருப்பு உள்ள பொருட்களை MOQ அளவில் உடனே ஆர்டர் செய்யலாம்.'
-                  : 'Live stock on hand calculated from Factory Wholesale orders minus Sales Desk invoices.'}
-              </p>
-            </div>
+        <div className="space-y-3.5">
+          {mobileSubHeader(t.distInventoryTab)}
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-zinc-200 text-zinc-500">
-                    <th className="py-2 font-medium">Product</th>
-                    <th className="py-2 font-medium text-right">Bought</th>
-                    <th className="py-2 font-medium text-right">Sold</th>
-                    <th className="py-2 font-medium text-right">On Hand</th>
-                    <th className="py-2 font-medium text-right">Restock</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-100">
-                  {distAnalytics.skuInventory.map(({ prod, bought, sold, onHand }) => (
-                    <tr key={prod.id}>
-                      <td className="py-2.5 pr-2 font-medium text-zinc-900">
-                        {lang === 'ta' ? prod.nameTa : prod.nameEn}
-                        <span className="block text-[10px] text-zinc-400 font-mono">
-                          {prod.sku} · MOQ {prod.minWholesaleQty}
-                        </span>
-                      </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums">{bought}</td>
-                      <td className="py-2.5 text-right font-mono tabular-nums">{sold}</td>
-                      <td
-                        className={`py-2.5 text-right font-mono tabular-nums font-bold ${
-                          onHand < 50 ? 'text-rose-700' : 'text-emerald-700'
-                        }`}
-                      >
-                        {onHand}
-                      </td>
-                      <td className="py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setWholesaleCart((prev) => ({
-                              ...prev,
-                              [prod.id]: Math.max(prod.minWholesaleQty, (prev[prod.id] || 0) + prod.minWholesaleQty),
-                            }));
-                            if (isMobile) setMobileTab('cart');
-                            else setCartOpen(true);
-                          }}
-                          className={`px-2.5 py-1 text-[11px] font-semibold text-white rounded-md cursor-pointer ${theme.primaryBg}`}
-                        >
-                          +{prod.minWholesaleQty}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          <div className="space-y-2.5">
+            {distAnalytics.skuInventory.map(({ prod, bought, sold, onHand }) => (
+              <div key={prod.id} className="bg-white border border-zinc-200 rounded-2xl p-3.5 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-zinc-900 truncate">
+                      {lang === 'ta' ? prod.nameTa : prod.nameEn}
+                    </p>
+                    <p className="text-[11px] font-mono text-zinc-500">
+                      {prod.sku} · MOQ {prod.minWholesaleQty}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWholesaleCart((prev) => ({
+                        ...prev,
+                        [prod.id]: Math.max(prod.minWholesaleQty, (prev[prod.id] || 0) + prod.minWholesaleQty),
+                      }));
+                      setMobileTab('cart');
+                    }}
+                    className={`min-h-[34px] px-2.5 text-[11px] font-semibold text-white rounded-xl cursor-pointer shrink-0 ${theme.primaryBg}`}
+                  >
+                    +{prod.minWholesaleQty} Restock
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-zinc-100 text-xs">
+                  <div>
+                    <span className="text-[10px] text-zinc-500 block">Bought</span>
+                    <span className="font-mono font-semibold tabular-nums">{bought}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-zinc-500 block">Sold</span>
+                    <span className="font-mono font-semibold tabular-nums">{sold}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-zinc-500 block">On Hand</span>
+                    <span
+                      className={`font-mono font-bold tabular-nums ${
+                        onHand < 50 ? 'text-rose-700' : 'text-emerald-700'
+                      }`}
+                    >
+                      {onHand} packs
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
 
-          <div className="bg-white border border-zinc-200 rounded-xl p-4 sm:p-6 space-y-3">
+          <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm sm:text-base font-semibold text-zinc-900 font-display">
-                {lang === 'ta' ? 'கடன் வசூல் கணக்கு (Credit 15 Days)' : 'Pending Buyer Credit Ledger'}
+              <h3 className="text-xs font-bold text-zinc-900 font-display">
+                {lang === 'ta' ? 'கடன் வசூல் கணக்கு' : 'Pending Buyer Credit'}
               </h3>
-              <span className="text-xs sm:text-sm font-mono font-bold text-amber-700">
-                Due: ₹{distAnalytics.pendingCreditAmount.toLocaleString('en-IN')}
+              <span className="text-xs font-mono font-bold text-amber-700">
+                ₹{distAnalytics.pendingCreditAmount.toLocaleString('en-IN')}
               </span>
             </div>
 
             {distAnalytics.pendingCreditOrders.length === 0 ? (
-              <p className="text-xs text-emerald-700 font-medium py-2">
-                {lang === 'ta' ? 'அனைத்து கடன் பில்களும் வசூலிக்கப்பட்டுவிட்டன!' : 'All buyer invoices are settled!'}
+              <p className="text-xs text-emerald-700 font-medium">
+                {lang === 'ta' ? 'அனைத்து கடன் பில்களும் வசூலிக்கப்பட்டன!' : 'All buyer invoices are settled!'}
               </p>
             ) : (
               <div className="space-y-2">
@@ -2180,9 +2515,9 @@ export function DistributorPortal({
                       <button
                         type="button"
                         onClick={() => onMarkOrderPaid(ord.orderNumber, `COL-${ord.orderNumber}`)}
-                        className="px-2.5 py-1 text-[11px] font-semibold bg-emerald-700 text-white rounded-md cursor-pointer"
+                        className="min-h-[34px] px-2.5 text-[11px] font-semibold bg-emerald-700 text-white rounded-xl cursor-pointer"
                       >
-                        {lang === 'ta' ? 'பணம் பெற்றது' : 'Mark Paid'}
+                        {lang === 'ta' ? 'பெற்றது' : 'Mark Paid'}
                       </button>
                     </div>
                   </div>
@@ -2194,219 +2529,167 @@ export function DistributorPortal({
       );
     }
 
-    if (currentView === 'reports') {
-      const totalMargin = distAnalytics.retailProfit + distAnalytics.subDistProfit;
-      const maxChannel = Math.max(
-        distAnalytics.totalStockPurchased,
-        distAnalytics.retailRevenue,
-        distAnalytics.subDistRevenue,
-        1
-      );
+    if (mobileTab === 'reports') {
+      const totalMargin = distAnalytics.subDistProfit;
+      const maxChannel = Math.max(distAnalytics.totalStockPurchased, distAnalytics.subDistRevenue, 1);
 
       return (
-        <div className="space-y-4">
-          {mobileBackBar}
-          {/* Distributor Reports Header + Actions */}
-          <div className="bg-white border border-zinc-200 rounded-xl p-4 sm:p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-4">
-              <div>
-                <h2 className="text-base sm:text-lg font-semibold text-zinc-900 font-display">
-                  {activeDist?.businessName} — {t.distReportsTab}
-                </h2>
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  {lang === 'ta'
-                    ? 'ஹோல்சேல் கொள்முதல், ரீடெய்ல் & சப்-டிஸ்ட்ரிபியூட்டர் விற்பனை மற்றும் நிகர லாப ரிப்போர்ட்.'
-                    : 'Complete distributor revenue, wholesale purchases, outbound sales margins, and discount savings report.'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2 no-print">
-                <button
-                  type="button"
-                  onClick={handleExportDistCsv}
-                  className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  {t.exportCsv}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-zinc-300 rounded-lg cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  {t.printReport}
-                </button>
-              </div>
-            </div>
+        <div className="space-y-3.5">
+          {mobileSubHeader(t.distReportsTab)}
 
-            {/* 4 Key Distributor KPI Cards */}
-            <div className={`grid ${isMobile ? 'grid-cols-2' : 'grid-cols-2 lg:grid-cols-4'} gap-3`}>
-              <div className={`rounded-xl p-3.5 text-white bg-gradient-to-br ${theme.gradientHero}`}>
-                <p className="text-[11px] opacity-90">{lang === 'ta' ? 'மொத்த வியாபாரம்' : 'Total Revenue Brought'}</p>
-                <p className="text-lg sm:text-xl font-bold font-mono tabular-nums mt-1">
-                  ₹{distAnalytics.totalRevenueBrought.toLocaleString('en-IN')}
-                </p>
-              </div>
-              <div className="bg-[#F8F7F4] border border-zinc-200 rounded-xl p-3.5">
-                <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'ஃபேக்டரி கொள்முதல்' : 'Factory Purchases'}</p>
-                <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-zinc-900 mt-1">
-                  ₹{distAnalytics.totalStockPurchased.toLocaleString('en-IN')}
-                </p>
-                <p className="text-[10px] text-zinc-500 font-mono">
-                  {distAnalytics.factoryPurchases.length} orders
-                </p>
-              </div>
-              <div className="bg-[#F8F7F4] border border-zinc-200 rounded-xl p-3.5">
-                <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'நிகர லாபம்' : 'Outbound Net Margin'}</p>
-                <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
-                  ₹{totalMargin.toLocaleString('en-IN')}
-                </p>
-                <p className="text-[10px] text-zinc-500 font-mono">
-                  {distAnalytics.allOutboundSales.length} sales
-                </p>
-              </div>
-              <div className="bg-[#F8F7F4] border border-zinc-200 rounded-xl p-3.5">
-                <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'தள்ளுபடி சேமிப்பு' : 'Discounts Saved'}</p>
-                <p className={`text-lg sm:text-xl font-bold font-mono tabular-nums mt-1 ${theme.primaryText}`}>
-                  ₹{distAnalytics.totalDiscountsSaved.toLocaleString('en-IN')}
-                </p>
-                <p className="text-[10px] text-zinc-500 font-mono">Partner {partnerDiscountPct}%</p>
-              </div>
-            </div>
+          <div className="flex items-center gap-2 no-print">
+            <button
+              type="button"
+              onClick={handleExportDistCsv}
+              className={`flex-1 min-h-[40px] flex items-center justify-center gap-1.5 text-xs font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
+            >
+              <Download className="w-3.5 h-3.5" />
+              {t.exportCsv}
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="flex-1 min-h-[40px] flex items-center justify-center gap-1.5 text-xs font-semibold bg-white border border-zinc-300 rounded-xl cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              {t.printReport}
+            </button>
+          </div>
 
-            {/* Channel Visual Breakdown */}
-            <div className="space-y-2.5 pt-2">
-              <h3 className="text-xs font-semibold text-zinc-700 uppercase tracking-wide">
-                {lang === 'ta' ? 'விற்பனை & கொள்முதல் பிரிவு' : 'Channel Revenue Breakdown'}
-              </h3>
-              {[
-                {
-                  label: lang === 'ta' ? 'ஃபேக்டரி ஹோல்சேல் கொள்முதல்' : 'Factory Wholesale Purchases',
-                  val: distAnalytics.totalStockPurchased,
-                  bar: 'bg-amber-600',
-                },
-                {
-                  label: lang === 'ta' ? 'கஸ்டமர் ரீடெய்ல் விற்பனை' : 'Customer Retail Sales',
-                  val: distAnalytics.retailRevenue,
-                  bar: 'bg-emerald-600',
-                },
-                {
-                  label: lang === 'ta' ? 'சப்-டிஸ்ட்ரிபியூட்டர் விற்பனை' : 'Sub-Distributor Wholesale Sales',
-                  val: distAnalytics.subDistRevenue,
-                  bar: 'bg-indigo-600',
-                },
-              ].map((row) => (
-                <div key={row.label} className="space-y-1 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-zinc-700 font-medium">{row.label}</span>
-                    <span className="font-mono font-bold tabular-nums">₹{row.val.toLocaleString('en-IN')}</span>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="bg-white border border-zinc-200 rounded-2xl p-3.5">
+              <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'மொத்த வியாபாரம்' : 'Total Revenue'}</p>
+              <p className={`text-base font-bold font-mono tabular-nums mt-1 ${theme.primaryText}`}>
+                ₹{distAnalytics.totalRevenueBrought.toLocaleString('en-IN')}
+              </p>
+            </div>
+            <div className="bg-white border border-zinc-200 rounded-2xl p-3.5">
+              <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'ஃபேக்டரி கொள்முதல்' : 'Factory Buys'}</p>
+              <p className="text-base font-bold font-mono tabular-nums text-zinc-900 mt-1">
+                ₹{distAnalytics.totalStockPurchased.toLocaleString('en-IN')}
+              </p>
+            </div>
+            <div className="bg-white border border-zinc-200 rounded-2xl p-3.5">
+              <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'நிகர லாபம்' : 'Net Margin'}</p>
+              <p className="text-base font-bold font-mono tabular-nums text-emerald-700 mt-1">
+                ₹{totalMargin.toLocaleString('en-IN')}
+              </p>
+            </div>
+            <div className="bg-white border border-zinc-200 rounded-2xl p-3.5">
+              <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'தள்ளுபடி சேமிப்பு' : 'Discounts Saved'}</p>
+              <p className="text-base font-bold font-mono tabular-nums text-zinc-900 mt-1">
+                ₹{distAnalytics.totalDiscountsSaved.toLocaleString('en-IN')}
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-2.5">
+            <h3 className="text-xs font-bold text-zinc-700 uppercase tracking-wide">
+              {lang === 'ta' ? 'விற்பனை & கொள்முதல் பிரிவு' : 'Channel Breakdown'}
+            </h3>
+            {[
+              {
+                label: lang === 'ta' ? 'ஃபேக்டரி கொள்முதல்' : 'Factory Wholesale Purchases',
+                val: distAnalytics.totalStockPurchased,
+                bar: 'bg-amber-600',
+              },
+              {
+                label: lang === 'ta' ? 'சப்-டிஸ்ட்ரிபியூட்டர் / கடை விற்பனை' : 'Sub-Distributor & Shop Sales',
+                val: distAnalytics.subDistRevenue,
+                bar: 'bg-indigo-600',
+              },
+            ].map((row) => (
+              <div key={row.label} className="space-y-1 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-zinc-700 font-medium">{row.label}</span>
+                  <span className="font-mono font-bold tabular-nums">₹{row.val.toLocaleString('en-IN')}</span>
+                </div>
+                <div className="h-2 w-full bg-zinc-100 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full ${row.bar} rounded-full`}
+                    style={{ width: `${Math.round((row.val / maxChannel) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-2">
+            <h3 className="text-xs font-bold text-zinc-700 uppercase tracking-wide px-0.5">
+              {lang === 'ta' ? 'பார்ட்னர் தரவரிசை' : 'Partner Leaderboard'}
+            </h3>
+            {distAnalytics.allDistributorStats.map((d) => (
+              <div
+                key={d.id}
+                className={`rounded-2xl border p-3.5 space-y-2 text-xs ${
+                  d.id === activeDistId ? `${theme.softBg} ${theme.softBorder}` : 'bg-white border-zinc-200'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-bold text-zinc-900 truncate">{d.name}</p>
+                    <p className="text-[11px] text-zinc-500">
+                      {d.city} · {d.discountPct}% tier · {d.shopCount} shops
+                    </p>
                   </div>
-                  <div className="h-2 w-full bg-zinc-100 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full ${row.bar} rounded-full`}
-                      style={{ width: `${Math.round((row.val / maxChannel) * 100)}%` }}
-                    />
+                  <span className={`font-mono font-bold tabular-nums shrink-0 ${theme.primaryText}`}>
+                    ₹{d.totalBrought.toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-zinc-200/60 text-[11px] font-mono">
+                  <div>
+                    <span className="text-zinc-500 block text-[10px]">Factory Buys</span>
+                    <span>₹{d.factoryBuys.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500 block text-[10px]">Sub-Dist & Shop Sales</span>
+                    <span>₹{d.wholesaleOut.toLocaleString('en-IN')}</span>
                   </div>
                 </div>
-              ))}
-            </div>
-
-            {/* All-Distributor Leaderboard Table */}
-            <div className="overflow-x-auto pt-2">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-zinc-200 text-zinc-500">
-                    <th className="py-2 font-medium">Distributor</th>
-                    <th className="py-2 font-medium text-right">Factory ₹</th>
-                    <th className="py-2 font-medium text-right">Retail ₹</th>
-                    <th className="py-2 font-medium text-right">Sub-Dist ₹</th>
-                    <th className="py-2 font-medium text-right">Total Brought ₹</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-100">
-                  {distAnalytics.allDistributorStats.map((d) => (
-                    <tr key={d.id} className={d.id === activeDistId ? `${theme.softBg} font-semibold` : ''}>
-                      <td className="py-2.5 pr-2">
-                        {d.name}{' '}
-                        <span className="text-zinc-500 font-normal">
-                          · {d.city} ({d.discountPct}% off)
-                        </span>
-                      </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums">
-                        ₹{d.factoryBuys.toLocaleString('en-IN')}
-                      </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums">
-                        ₹{d.retailOut.toLocaleString('en-IN')}
-                      </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums">
-                        ₹{d.wholesaleOut.toLocaleString('en-IN')}
-                      </td>
-                      <td className={`py-2.5 text-right font-mono tabular-nums font-bold ${theme.primaryText}`}>
-                        ₹{d.totalBrought.toLocaleString('en-IN')}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+              </div>
+            ))}
           </div>
         </div>
       );
     }
 
-    if (currentView === 'profile') {
+    if (mobileTab === 'profile') {
       return (
-        <div className="space-y-4">
-          {mobileBackBar}
-          <div className={`grid grid-cols-1 ${isMobile ? '' : 'lg:grid-cols-12'} gap-4`}>
-            <div className={`${isMobile ? '' : 'lg:col-span-6'} bg-white border border-zinc-200 rounded-xl p-4 sm:p-6 space-y-4`}>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-4">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className={`w-11 h-11 rounded-full ${theme.primaryBg} text-white flex items-center justify-center font-bold shrink-0`}>
-                  {(activeDist?.businessName || 'D').charAt(0)}
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-sm sm:text-base font-bold text-zinc-900 truncate">
-                    {activeDist?.businessName}
-                  </h2>
-                  <p className="text-xs text-zinc-500 truncate">
-                    {activeDist?.name} · {partnerDiscountPct}% Partner Discount
-                  </p>
-                </div>
+        <div className="space-y-3.5">
+          {mobileSubHeader(t.profile)}
+
+          <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-3.5">
+            <div className="flex items-center gap-3">
+              <div
+                className={`w-11 h-11 rounded-full ${theme.primaryBg} text-white flex items-center justify-center font-bold shrink-0`}
+              >
+                {(activeDist?.businessName || 'D').charAt(0)}
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!activeDist) return;
-                    setProfileDraft({
-                      businessName: activeDist.businessName || '',
-                      businessType: activeDist.businessType || 'Wholesale & Agency',
-                      gstNumber: activeDist.gstNumber || '',
-                      tradeLicenseNo: activeDist.tradeLicenseNo || '',
-                      panNumber: activeDist.panNumber || '',
-                      businessDocName: activeDist.businessDocName || '',
-                      businessDocUrl: activeDist.businessDocUrl || '',
-                      name: activeDist.name,
-                      phone: activeDist.phone,
-                      city: activeDist.city,
-                      address: activeDist.address,
-                    });
-                    setEditingProfile((v) => !v);
-                  }}
-                  className="px-2.5 py-1.5 text-xs font-semibold border border-zinc-300 rounded-lg hover:bg-zinc-50 cursor-pointer flex items-center gap-1"
-                >
-                  <Pencil className="w-3 h-3" />
-                  {editingProfile ? (lang === 'ta' ? 'ரத்து' : 'Cancel') : lang === 'ta' ? 'திருத்து' : 'Edit'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAuthModalOpen(true)}
-                  className={`px-2.5 py-1.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
-                >
-                  {t.signIn} / {t.signUp}
-                </button>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-bold text-zinc-900 truncate">{activeDist?.businessName}</h2>
+                <p className="text-[11px] text-zinc-500 truncate">
+                  {activeDist?.name} · {partnerDiscountPct}% Partner Discount
+                </p>
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={openProfileEdit}
+                className="min-h-[38px] text-xs font-semibold border border-zinc-300 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                {editingProfile ? (lang === 'ta' ? 'ரத்து' : 'Cancel') : lang === 'ta' ? 'திருத்து' : 'Edit'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className={`min-h-[38px] text-xs font-semibold text-white rounded-xl flex items-center justify-center gap-1.5 cursor-pointer ${theme.primaryBg}`}
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                {lang === 'ta' ? 'மாற்று / விண்ணப்பி' : 'Switch / Apply'}
+              </button>
             </div>
 
             {profileSavedMsg && (
@@ -2416,52 +2699,52 @@ export function DistributorPortal({
             )}
 
             {editingProfile ? (
-              <form onSubmit={handleSaveProfile} className="space-y-2.5 text-xs">
+              <form onSubmit={handleSaveProfile} className="space-y-2.5 text-xs pt-2 border-t border-zinc-100">
                 <input
                   required
                   value={profileDraft.businessName}
                   onChange={(e) => setProfileDraft((p) => ({ ...p, businessName: e.target.value }))}
                   placeholder="Business / Agency Name"
-                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                  className="w-full h-10 px-3 border border-zinc-300 rounded-xl"
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     value={profileDraft.businessType}
                     onChange={(e) => setProfileDraft((p) => ({ ...p, businessType: e.target.value }))}
                     placeholder="Business Type"
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                    className="w-full h-10 px-3 border border-zinc-300 rounded-xl"
                   />
                   <input
                     value={profileDraft.gstNumber}
                     onChange={(e) => setProfileDraft((p) => ({ ...p, gstNumber: e.target.value }))}
                     placeholder="GSTIN"
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg font-mono"
+                    className="w-full h-10 px-3 border border-zinc-300 rounded-xl font-mono"
                   />
                   <input
                     value={profileDraft.tradeLicenseNo}
                     onChange={(e) => setProfileDraft((p) => ({ ...p, tradeLicenseNo: e.target.value }))}
                     placeholder="Trade License No."
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg font-mono"
+                    className="w-full h-10 px-3 border border-zinc-300 rounded-xl font-mono"
                   />
                   <input
                     value={profileDraft.panNumber}
                     onChange={(e) => setProfileDraft((p) => ({ ...p, panNumber: e.target.value }))}
                     placeholder="PAN Number"
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg font-mono"
+                    className="w-full h-10 px-3 border border-zinc-300 rounded-xl font-mono"
                   />
                   <input
                     required
                     value={profileDraft.phone}
                     onChange={(e) => setProfileDraft((p) => ({ ...p, phone: e.target.value }))}
                     placeholder="Phone"
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                    className="w-full h-10 px-3 border border-zinc-300 rounded-xl"
                   />
                   <input
                     required
                     value={profileDraft.city}
                     onChange={(e) => setProfileDraft((p) => ({ ...p, city: e.target.value }))}
                     placeholder="City"
-                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                    className="w-full h-10 px-3 border border-zinc-300 rounded-xl"
                   />
                 </div>
                 <textarea
@@ -2470,12 +2753,12 @@ export function DistributorPortal({
                   value={profileDraft.address}
                   onChange={(e) => setProfileDraft((p) => ({ ...p, address: e.target.value }))}
                   placeholder="Address"
-                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                  className="w-full p-3 border border-zinc-300 rounded-xl"
                 />
-                <label className="flex items-center justify-between gap-2 p-2.5 border border-dashed border-zinc-300 rounded-lg cursor-pointer bg-zinc-50">
+                <label className="flex items-center justify-between gap-2 p-2.5 border border-dashed border-zinc-300 rounded-xl cursor-pointer bg-zinc-50">
                   <span className="flex items-center gap-1.5 text-zinc-700 truncate">
                     <Upload className="w-3.5 h-3.5 shrink-0" />
-                    {profileDraft.businessDocName || 'Upload GST / Trade License Certificate'}
+                    {profileDraft.businessDocName || 'Upload GST / Trade License'}
                   </span>
                   <input
                     type="file"
@@ -2486,16 +2769,18 @@ export function DistributorPortal({
                 </label>
                 <button
                   type="submit"
-                  className={`px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                  className={`w-full h-10 text-xs font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
                 >
                   {lang === 'ta' ? 'சேமி' : 'Save Business Details'}
                 </button>
               </form>
             ) : (
-              <div className="space-y-2 text-xs text-zinc-700">
+              <div className="space-y-2 text-xs text-zinc-700 pt-2 border-t border-zinc-100">
                 <div className="flex items-center gap-2">
-                  <User className="w-4 h-4 text-zinc-400" />
-                  <span>{activeDist?.phone} · {activeDist?.city}</span>
+                  <User className="w-4 h-4 text-zinc-400 shrink-0" />
+                  <span>
+                    {activeDist?.phone} · {activeDist?.city}
+                  </span>
                 </div>
                 <div className="flex items-start gap-2">
                   <MapPin className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
@@ -2510,78 +2795,70 @@ export function DistributorPortal({
                     <span className="text-zinc-400 block">Trade License</span>
                     <span className="font-semibold">{activeDist?.tradeLicenseNo || 'Verified'}</span>
                   </div>
-                  <div>
-                    <span className="text-zinc-400 block">Business Type</span>
-                    <span>{activeDist?.businessType || 'Wholesale'}</span>
-                  </div>
-                  <div>
-                    <span className="text-zinc-400 block">Document</span>
-                    <span className="text-emerald-700 flex items-center gap-1">
-                      <FileText className="w-3 h-3" />
-                      {activeDist?.businessDocName || 'Verified on file'}
-                    </span>
-                  </div>
                 </div>
               </div>
             )}
           </div>
 
-          <div className={`${isMobile ? '' : 'lg:col-span-6'} bg-white border border-zinc-200 rounded-xl p-4 sm:p-6 space-y-4`}>
-            <h3 className="text-sm sm:text-base font-bold text-zinc-900 font-display">{t.paymentDetails}</h3>
-            <div className="space-y-3 text-xs">
-              <div className="p-3 rounded-lg border border-zinc-200 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <CreditCard className={`w-4 h-4 ${theme.primaryText}`} />
-                  <span className="font-semibold">GSTIN</span>
-                </div>
+          <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-3">
+            <h3 className="text-xs font-bold text-zinc-900 font-display">{t.paymentDetails}</h3>
+            <div className="space-y-2 text-xs">
+              <label className="block space-y-1">
+                <span className="text-[11px] text-zinc-500 flex items-center gap-1.5">
+                  <CreditCard className={`w-3.5 h-3.5 ${theme.primaryText}`} />
+                  GSTIN
+                </span>
                 <input
                   type="text"
                   value={gstNumber}
                   onChange={(e) => setGstNumber(e.target.value)}
-                  className="px-2.5 py-1 border border-zinc-300 rounded font-mono w-40"
+                  className="w-full h-10 px-3 border border-zinc-200 rounded-xl font-mono"
                 />
-              </div>
-              <div className="p-3 rounded-lg border border-zinc-200 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Building2 className={`w-4 h-4 ${theme.primaryText}`} />
-                  <span className="font-semibold">Bank Account</span>
-                </div>
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] text-zinc-500 flex items-center gap-1.5">
+                  <Building2 className={`w-3.5 h-3.5 ${theme.primaryText}`} />
+                  Bank Account
+                </span>
                 <input
                   type="text"
                   value={bankAccount}
                   onChange={(e) => setBankAccount(e.target.value)}
-                  className="px-2.5 py-1 border border-zinc-300 rounded font-mono w-44"
+                  className="w-full h-10 px-3 border border-zinc-200 rounded-xl font-mono"
                 />
-              </div>
-              <div className="p-3 rounded-lg border border-zinc-200 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Wallet className={`w-4 h-4 ${theme.primaryText}`} />
-                  <span className="font-semibold">Business UPI</span>
-                </div>
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] text-zinc-500 flex items-center gap-1.5">
+                  <Wallet className={`w-3.5 h-3.5 ${theme.primaryText}`} />
+                  Business UPI
+                </span>
                 <input
                   type="text"
                   value={upiId}
                   onChange={(e) => setUpiId(e.target.value)}
-                  className="px-2.5 py-1 border border-zinc-300 rounded font-mono w-40"
+                  className="w-full h-10 px-3 border border-zinc-200 rounded-xl font-mono"
                 />
-              </div>
+              </label>
             </div>
           </div>
-        </div>
         </div>
       );
     }
 
     // Mobile Cart View
     return (
-      <div className="space-y-3">
-        {mobileBackBar}
-        <h2 className="text-base font-bold font-display text-zinc-900">
-          {lang === 'ta' ? 'ஹோல்சேல் கூடை' : 'Wholesale Bulk Cart'}
-        </h2>
+      <div className="space-y-3.5">
+        {mobileSubHeader(lang === 'ta' ? 'ஹோல்சேல் கூடை' : 'Wholesale Bulk Cart')}
         {wholesaleEntries.length === 0 ? (
-          <div className="bg-white border border-zinc-200 rounded-2xl p-6 text-center text-xs text-zinc-500">
-            {lang === 'ta' ? 'MOQ அளவில் பொருட்களை சேர்க்கவும்.' : 'Add bulk cartons to cart from Wholesale Shop.'}
+          <div className="bg-white border border-zinc-200 rounded-2xl p-6 text-center space-y-3 text-xs text-zinc-500">
+            <p>{lang === 'ta' ? 'MOQ அளவில் பொருட்களை சேர்க்கவும்.' : 'Add bulk cartons to cart from Wholesale Catalog.'}</p>
+            <button
+              type="button"
+              onClick={() => setMobileTab('shop')}
+              className={`min-h-[40px] px-4 text-xs font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
+            >
+              {lang === 'ta' ? 'பொருட்கள் பார்க்க' : 'Browse Wholesale Catalog'}
+            </button>
           </div>
         ) : (
           <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-3">
@@ -2610,7 +2887,6 @@ export function DistributorPortal({
               </div>
             ))}
 
-            {/* Special Distributor Coupons */}
             <div className="space-y-1.5 pt-1">
               <div className="flex gap-1.5">
                 <input
@@ -2618,12 +2894,12 @@ export function DistributorPortal({
                   value={distCouponInput}
                   onChange={(e) => setDistCouponInput(e.target.value)}
                   placeholder={distributorOffers[0] ? `Code: ${distributorOffers[0].code}` : 'Promo Code'}
-                  className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-zinc-300 rounded-lg uppercase"
+                  className="flex-1 h-10 px-3 text-xs font-mono border border-zinc-300 rounded-xl uppercase"
                 />
                 <button
                   type="button"
                   onClick={() => handleApplyDistCoupon()}
-                  className="px-3 py-1.5 text-xs font-semibold bg-zinc-900 text-white rounded-lg cursor-pointer"
+                  className="h-10 px-3.5 text-xs font-semibold bg-zinc-900 text-white rounded-xl cursor-pointer"
                 >
                   Apply
                 </button>
@@ -2635,7 +2911,7 @@ export function DistributorPortal({
                       key={off.id}
                       type="button"
                       onClick={() => handleApplyDistCoupon(off.code)}
-                      className="px-2 py-0.5 text-[10px] font-mono font-semibold bg-amber-50 border border-amber-200 text-amber-900 rounded cursor-pointer"
+                      className="px-2 py-1 text-[10px] font-mono font-semibold bg-amber-50 border border-amber-200 text-amber-900 rounded-lg cursor-pointer"
                     >
                       {off.code}
                     </button>
@@ -2647,13 +2923,13 @@ export function DistributorPortal({
 
             <div className="space-y-1.5">
               <p className="text-xs font-semibold text-zinc-800">{t.paymentDetails}</p>
-              <div className="grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-3 gap-1.5">
                 {(['Bank Transfer', 'UPI', 'Credit 15 Days'] as const).map((m) => (
                   <button
                     key={m}
                     type="button"
                     onClick={() => setPaymentMethod(m)}
-                    className={`py-1.5 text-[10px] font-medium rounded-lg border cursor-pointer ${
+                    className={`min-h-[38px] text-[11px] font-semibold rounded-xl border cursor-pointer ${
                       paymentMethod === m
                         ? `${theme.primaryBg} text-white border-transparent`
                         : 'bg-zinc-50 text-zinc-700 border-zinc-200'
@@ -2668,7 +2944,7 @@ export function DistributorPortal({
                 value={bulkPaymentRef}
                 onChange={(e) => setBulkPaymentRef(e.target.value)}
                 placeholder="UTR / Payment Ref (optional)"
-                className="w-full px-2.5 py-1.5 text-xs font-mono border border-zinc-300 rounded-lg"
+                className="w-full h-10 px-3 text-xs font-mono border border-zinc-300 rounded-xl"
               />
             </div>
 
@@ -2721,20 +2997,20 @@ export function DistributorPortal({
   };
 
   // ============================================================================
-  // CLEAN NATIVE B2B MOBILE APP VIEW (Dashboard + Clean Header + 5 Bottom Tabs)
+  // CLEAN NATIVE B2B MOBILE APP SHELL
   // ============================================================================
   if (isMobile) {
     return (
       <div className="py-6 px-4 flex justify-center items-start">
         <div className="w-full max-w-[395px] h-[780px] bg-[#F8F7F4] border-[9px] border-zinc-900 rounded-[44px] shadow-2xl overflow-hidden flex flex-col relative">
-          {/* Compact Single-Row App Header (Notifications + Bulk Cart; Zero Top Sub-Tab Clutter) */}
+          {/* Compact 52px Mobile App Bar: Clean Brand + Notification Bell + Cart (Zero Business Name Overflow) */}
           <div className="bg-white/95 backdrop-blur-md border-b border-zinc-200/80 text-zinc-900 shrink-0">
             <div className="px-6 pt-2.5 pb-1 flex items-center justify-between text-[11px] font-mono text-zinc-500">
               <span>9:41</span>
               <span className="w-16 h-3.5 bg-zinc-900 rounded-full" />
               <span>B2B · 5G</span>
             </div>
-            <div className="h-14 px-3.5 flex items-center justify-between gap-2">
+            <div className="h-[52px] px-3.5 flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setMobileTab('dashboard')}
@@ -2743,11 +3019,11 @@ export function DistributorPortal({
                 <BrandLogo
                   size="sm"
                   textClassName="text-xs text-zinc-900"
-                  subText={activeDist?.businessName || 'B2B Partner'}
+                  subText={lang === 'ta' ? 'பி2பி பார்ட்னர் ஆப்' : 'B2B Partner App'}
                   subTextClassName="text-zinc-500"
                 />
               </button>
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setNotificationsOpen((v) => !v)}
@@ -2756,7 +3032,9 @@ export function DistributorPortal({
                 >
                   <Bell className="w-5 h-5" />
                   {unreadNotifCount > 0 && (
-                    <span className={`absolute top-1.5 right-1.5 ${theme.primaryBg} text-white text-[9px] font-mono font-bold tabular-nums min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center`}>
+                    <span
+                      className={`absolute top-1.5 right-1.5 ${theme.primaryBg} text-white text-[9px] font-mono font-bold tabular-nums min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center`}
+                    >
                       {unreadNotifCount}
                     </span>
                   )}
@@ -2780,7 +3058,7 @@ export function DistributorPortal({
 
           {/* Mobile B2B Notification Drawer */}
           {notificationsOpen && (
-            <div className="absolute inset-x-0 top-[86px] bottom-16 z-40 bg-black/40 backdrop-blur-xs flex flex-col">
+            <div className="absolute inset-x-0 top-[82px] bottom-16 z-40 bg-black/40 backdrop-blur-xs flex flex-col">
               <div className="bg-white border-b border-zinc-200 rounded-b-3xl shadow-xl p-4 space-y-3 max-h-[80%] overflow-y-auto">
                 <div className="flex items-center justify-between">
                   <div>
@@ -2846,15 +3124,38 @@ export function DistributorPortal({
             </div>
           )}
 
-          <div className="flex-1 overflow-y-auto p-3.5">{renderSectionBody()}</div>
+          {/* Main Scrollable Viewport */}
+          <div className="flex-1 overflow-y-auto p-3.5">{renderMobileBody()}</div>
+
+          {/* Sticky Bottom Bulk Cart Summary Bar when browsing Catalog */}
+          {wholesalePacksCount > 0 && mobileTab === 'shop' && (
+            <div className="absolute inset-x-3 bottom-[72px] z-30">
+              <button
+                type="button"
+                onClick={() => setMobileTab('cart')}
+                className={`w-full h-11 px-4 rounded-2xl shadow-lg text-white flex items-center justify-between text-xs font-semibold cursor-pointer ${theme.primaryBg}`}
+              >
+                <span className="flex items-center gap-2">
+                  <ShoppingBag className="w-4 h-4" />
+                  <span className="font-mono tabular-nums">
+                    {wholesalePacksCount} packs · ₹{wholesaleNetTotal.toLocaleString('en-IN')}
+                  </span>
+                </span>
+                <span className="flex items-center gap-1">
+                  {lang === 'ta' ? 'கூடை பார்க்க' : 'Checkout'}
+                  <ChevronRight className="w-4 h-4" />
+                </span>
+              </button>
+            </div>
+          )}
 
           {/* 5-Tab Clean Native B2B Bottom Navigation */}
           <div className="h-16 bg-white/95 backdrop-blur-md border-t border-zinc-200/80 grid grid-cols-5 shrink-0">
             {[
               { id: 'dashboard' as const, icon: Home, label: lang === 'ta' ? 'முகப்பு' : 'Home' },
               { id: 'shop' as const, icon: Store, label: lang === 'ta' ? 'ஹோல்சேல்' : 'Catalog' },
-              { id: 'orders' as const, icon: Truck, label: lang === 'ta' ? 'டிராக்' : 'Orders' },
-              { id: 'reports' as const, icon: BarChart3, label: lang === 'ta' ? 'ரிப்போர்ட்' : 'Reports' },
+              { id: 'orders' as const, icon: Truck, label: lang === 'ta' ? 'ஆர்டர்கள்' : 'Orders' },
+              { id: 'sales_desk' as const, icon: FileText, label: lang === 'ta' ? 'விற்பனை' : 'Sales' },
               { id: 'profile' as const, icon: User, label: t.profile },
             ].map((tab) => {
               const Icon = tab.icon;
@@ -2885,81 +3186,1921 @@ export function DistributorPortal({
   }
 
   // ============================================================================
-  // B2B E-COMMERCE WEBSITE VIEW (Rendered inside Desktop MonitorFrame)
+  // DESKTOP B2B SAAS / ERP DASHBOARD VIEW (Left Sidebar + Clean Workspace Top Bar)
   // ============================================================================
-  return (
-    <div className="min-h-full flex flex-col bg-[#F8F7F4]">
-      <div className="bg-white/95 backdrop-blur-md border-b border-zinc-200/80 sticky top-0 z-30 no-print">
-        <div className="max-w-6xl mx-auto px-6 h-20 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setDistPage('dashboard')}
-              className="whitespace-nowrap cursor-pointer text-left shrink-0"
-            >
-              <BrandLogo
-                size="md"
-                textClassName={`text-sm sm:text-base ${theme.primaryText}`}
-                subText={activeDist?.businessName || 'Distributor Portal'}
-              />
-            </button>
+  const renderDesktopSection = () => {
+    if (distPage === 'dashboard') {
+      const latestShipment = distAnalytics.factoryPurchases[0] || null;
+      const quickTiles: {
+        id: DistPage;
+        title: string;
+        sub: string;
+        icon: typeof Store;
+      }[] = [
+        {
+          id: 'shop',
+          title: lang === 'ta' ? 'ஹோல்சேல் ஆர்டர்' : 'Wholesale Catalog',
+          sub: `${activeProducts.length} SKUs · MOQ`,
+          icon: Store,
+        },
+        {
+          id: 'orders',
+          title: lang === 'ta' ? 'டெலிவரி டிராக்' : 'Track Deliveries',
+          sub: `${distAnalytics.factoryPurchases.length} orders`,
+          icon: Truck,
+        },
+        {
+          id: 'payments',
+          title: lang === 'ta' ? 'பேமெண்ட் & GST பில்' : 'Payments & Invoices',
+          sub: `${distAnalytics.allPaymentOrders.length} bills`,
+          icon: Receipt,
+        },
+        {
+          id: 'sales_desk',
+          title: lang === 'ta' ? 'விற்பனை & பில்லிங்' : 'B2B Sales Desk',
+          sub: `${distAnalytics.allOutboundSales.length} wholesale bills`,
+          icon: FileText,
+        },
+        {
+          id: 'sub_distributors',
+          title: t.distSubDistributorsTab,
+          sub: `${approvedSubDists.length} shops · ${pendingSubDists.length} pending`,
+          icon: Users,
+        },
+        {
+          id: 'inventory',
+          title: lang === 'ta' ? 'டிப்போ ஸ்டாக்' : 'Depot Inventory',
+          sub: `${totalDepotStockPacks.toLocaleString('en-IN')} packs`,
+          icon: Boxes,
+        },
+        {
+          id: 'reports',
+          title: lang === 'ta' ? 'விற்பனை ரிப்போர்ட்' : 'B2B Sales Reports',
+          sub: lang === 'ta' ? 'லாபம் & CSV' : 'Margin & CSV',
+          icon: BarChart3,
+        },
+      ];
 
-            <nav className="hidden lg:flex items-center gap-3.5 text-xs font-medium text-zinc-600">
-              {(
-                [
-                  { id: 'dashboard', label: lang === 'ta' ? 'டாஷ்போர்டு' : 'Dashboard' },
-                  { id: 'shop', label: t.distWholesaleTab },
-                  { id: 'orders', label: `${t.distOrdersTab} (${distAnalytics.factoryPurchases.length})` },
-                  { id: 'payments', label: t.distPaymentsTab },
-                  { id: 'sales_desk', label: t.distSalesDeskTab },
-                  { id: 'inventory', label: t.distInventoryTab },
-                  { id: 'reports', label: t.distReportsTab },
-                  { id: 'profile', label: t.profile },
-                ] as const
-              ).map((nav) => (
-                <button
-                  key={nav.id}
-                  type="button"
-                  onClick={() => setDistPage(nav.id)}
-                  className={`whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    distPage === nav.id
-                      ? `${theme.primaryText} font-semibold underline underline-offset-4`
-                      : 'hover:text-zinc-900'
-                  }`}
-                >
-                  {nav.label}
-                </button>
-              ))}
-            </nav>
+      return (
+        <div className="space-y-6">
+          {/* Partner Hero Summary */}
+          <div className={`rounded-2xl p-6 text-white bg-gradient-to-br ${theme.gradientHero} flex flex-wrap items-center justify-between gap-4`}>
+            <div className="flex items-center gap-4 min-w-0">
+              <BrandLogo size="lg" showText={false} />
+              <div className="min-w-0">
+                <p className="text-xs font-medium opacity-90 truncate">
+                  {activeDist?.businessType || 'Authorized Distribution Partner'} · {activeDist?.city}
+                </p>
+                <h2 className="text-2xl font-bold font-display truncate">
+                  {activeDist?.businessName || activeDist?.name}
+                </h2>
+                <p className="text-xs font-mono opacity-85 mt-0.5 truncate">
+                  GSTIN: {activeDist?.gstNumber || gstNumber} · {partnerDiscountPct}% Partner Tier Discount
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setDistPage('sales_desk')}
+                className="px-4 py-2 text-xs font-semibold bg-white/15 hover:bg-white/25 rounded-xl cursor-pointer transition-colors"
+              >
+                {lang === 'ta' ? 'புதிய விற்பனை பில்' : 'Create Sale Bill'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDistPage('shop')}
+                className="px-4 py-2 text-xs font-semibold bg-white text-zinc-900 rounded-xl cursor-pointer hover:bg-zinc-100 transition-colors"
+              >
+                {lang === 'ta' ? 'பல்க் ஆர்டர் செய்க' : 'New Bulk Order'}
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          {/* 4-Column Tabular KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <button
               type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-zinc-300 rounded-xl hover:bg-zinc-50 cursor-pointer whitespace-nowrap"
+              onClick={() => setDistPage('reports')}
+              className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
             >
-              <LogIn className="w-3.5 h-3.5" />
-              <span className="max-w-[110px] truncate">{activeDist?.businessName || t.signIn}</span>
+              <span className="text-xs text-zinc-500 block">{t.distRevenueBrought}</span>
+              <span className={`text-xl font-bold font-mono tabular-nums mt-1.5 block ${theme.primaryText}`}>
+                ₹{distAnalytics.totalRevenueBrought.toLocaleString('en-IN')}
+              </span>
             </button>
-
             <button
               type="button"
-              onClick={() => setCartOpen(true)}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white rounded-xl cursor-pointer whitespace-nowrap ${theme.primaryBg} ${theme.primaryHover}`}
+              onClick={() => setDistPage('orders')}
+              className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
             >
-              <ShoppingBag className="w-3.5 h-3.5" />
-              <span>
-                {lang === 'ta' ? 'கூடை' : 'Cart'} ({wholesalePacksCount})
+              <span className="text-xs text-zinc-500 block">
+                {lang === 'ta' ? 'தொழிற்சாலை ஆர்டர்கள்' : 'Factory Bulk Orders'}
+              </span>
+              <span className="text-xl font-bold font-mono tabular-nums text-zinc-900 mt-1.5 block">
+                {distAnalytics.factoryPurchases.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDistPage('payments')}
+              className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
+            >
+              <span className="text-xs text-zinc-500 block">
+                {lang === 'ta' ? 'நிலுவை கிரெடிட்' : 'Pending Dues'}
+              </span>
+              <span className="text-xl font-bold font-mono tabular-nums text-amber-700 mt-1.5 block">
+                ₹{(distAnalytics.factoryPendingAmount + distAnalytics.pendingCreditAmount).toLocaleString('en-IN')}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDistPage('inventory')}
+              className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 transition-colors cursor-pointer"
+            >
+              <span className="text-xs text-zinc-500 block">
+                {lang === 'ta' ? 'கையிருப்பு பேக்குகள்' : 'Depot Stock Ready'}
+              </span>
+              <span className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1.5 block">
+                {totalDepotStockPacks.toLocaleString('en-IN')}
               </span>
             </button>
           </div>
+
+          {/* Quick Modules */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-bold font-display text-zinc-900">
+              {lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் செயல்பாடுகள்' : 'Partner Workspace Modules'}
+            </h3>
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {quickTiles.map((tile) => {
+                const Icon = tile.icon;
+                return (
+                  <button
+                    key={tile.id}
+                    type="button"
+                    onClick={() => setDistPage(tile.id)}
+                    className="bg-white border border-zinc-200 rounded-2xl p-4 text-left hover:border-zinc-300 hover:shadow-xs transition-all flex items-start gap-3 cursor-pointer"
+                  >
+                    <span
+                      className={`w-10 h-10 rounded-xl ${theme.softBg} ${theme.primaryText} flex items-center justify-center shrink-0`}
+                    >
+                      <Icon className="w-5 h-5" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-zinc-900 leading-snug">{tile.title}</p>
+                      <p className="text-xs font-mono text-zinc-500 mt-0.5 truncate">{tile.sub}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Latest Shipment + Active Wholesale Offers */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {latestShipment && (
+              <div className="lg:col-span-7 bg-white border border-zinc-200 rounded-2xl p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs text-zinc-500">
+                      {lang === 'ta' ? 'சமீபத்திய சரக்கு நிலை' : 'Latest Factory Dispatch'}
+                    </p>
+                    <p className={`text-sm font-bold font-mono ${theme.primaryText}`}>
+                      Order #{latestShipment.orderNumber} ·{' '}
+                      {latestShipment.trackingCode || `PP-TRK-${latestShipment.orderNumber}`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTrackedOrderNumber(latestShipment.orderNumber);
+                      setDistPage('orders');
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold border border-zinc-300 rounded-xl hover:bg-zinc-50 cursor-pointer"
+                  >
+                    {lang === 'ta' ? 'டிராக்' : 'Track'}
+                  </button>
+                </div>
+                <div className="h-2 w-full bg-zinc-100 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full ${theme.primaryBg}`}
+                    style={{ width: `${STAGE_META[latestShipment.status].pct}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-xs text-zinc-600">
+                  <span>
+                    {lang === 'ta' ? STAGE_META[latestShipment.status].ta : STAGE_META[latestShipment.status].en}
+                  </span>
+                  <span className="font-mono tabular-nums font-semibold">
+                    ₹{latestShipment.totalAmount.toLocaleString('en-IN')}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div
+              className={`${
+                latestShipment ? 'lg:col-span-5' : 'lg:col-span-12'
+              } bg-white border border-zinc-200 rounded-2xl p-5 space-y-3`}
+            >
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-bold text-zinc-900 font-display">
+                  {lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் சலுகைகள்' : 'Active Wholesale Coupons'}
+                </h4>
+                <span className="text-xs font-mono text-emerald-700 font-semibold">
+                  +{partnerDiscountPct}% Partner
+                </span>
+              </div>
+              {distributorOffers.length === 0 ? (
+                <p className="text-xs text-zinc-500">
+                  {lang === 'ta' ? 'சிறப்பு பார்ட்னர் தள்ளுபடி செயலில் உள்ளது.' : 'Partner tier & volume slab discounts active.'}
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {distributorOffers.slice(0, 3).map((off) => (
+                    <div
+                      key={off.id}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#F8F7F4] border border-zinc-200 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-mono font-bold text-zinc-900">{off.code}</p>
+                        <p className="text-[11px] text-zinc-500 truncate">
+                          {lang === 'ta' ? off.titleTa : off.titleEn}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleApplyDistCoupon(off.code);
+                          setDistPage('shop');
+                        }}
+                        className={`px-2.5 py-1 text-[11px] font-semibold text-white rounded-lg shrink-0 cursor-pointer ${theme.primaryBg}`}
+                      >
+                        {off.discountType === 'percent' ? `${off.discountValue}% OFF` : `₹${off.discountValue}`}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (distPage === 'shop') {
+      return (
+        <div className="space-y-5">
+          {/* Tier Discount Summary Bar */}
+          <div className={`rounded-2xl p-5 text-white bg-gradient-to-br ${theme.gradientHero} flex flex-wrap items-center justify-between gap-4`}>
+            <div>
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold bg-white/15 px-3 py-1 rounded-lg">
+                <BadgePercent className="w-3.5 h-3.5" />
+                {partnerDiscountPct}% {lang === 'ta' ? 'பார்ட்னர் சிறப்பு தள்ளுபடி' : 'Partner Tier Discount Active'}
+                {volumeBonusPct > 0 ? ` + ${volumeBonusPct}% Volume Slab` : ''}
+              </span>
+              <p className="text-xs opacity-90 mt-2 font-mono">
+                {activeDist?.businessName} · {distAnalytics.pendingCreditOrders.length} buyer credit dues
+              </p>
+            </div>
+            {distributorOffers.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="opacity-85">{lang === 'ta' ? 'சலுகை கூப்பன்கள்:' : 'Coupons:'}</span>
+                {distributorOffers.map((off) => (
+                  <button
+                    key={off.id}
+                    type="button"
+                    onClick={() => handleApplyDistCoupon(off.code)}
+                    className="font-mono font-bold bg-black/25 hover:bg-black/35 px-2.5 py-1 rounded-lg cursor-pointer"
+                  >
+                    {off.code} ({off.discountType === 'percent' ? `${off.discountValue}%` : `₹${off.discountValue}`})
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Search + Category Pills */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-[240px]">
+                <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={lang === 'ta' ? 'ஹோல்சேல் பொருட்கள் / SKU தேடுக...' : 'Search wholesale SKU or scent...'}
+                  className="w-full h-10 pl-9 pr-3 text-xs bg-white border border-zinc-200 rounded-xl"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setCartOpen(true)}
+                className={`h-10 px-4 text-xs font-semibold text-white rounded-xl flex items-center gap-2 cursor-pointer ${theme.primaryBg}`}
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span>
+                  {lang === 'ta' ? 'கூடை' : 'Bulk Cart'} ({wholesalePacksCount} · ₹
+                  {wholesaleNetTotal.toLocaleString('en-IN')})
+                </span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setSelectedCatId('all')}
+                className={`p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
+                  selectedCatId === 'all'
+                    ? `${theme.primaryBg} text-white border-transparent`
+                    : 'bg-white border-zinc-200 text-zinc-800 hover:border-zinc-300'
+                }`}
+              >
+                <p className="text-xs font-semibold">{lang === 'ta' ? 'அனைத்தும்' : 'All SKUs'}</p>
+                <p className={`text-[11px] font-mono ${selectedCatId === 'all' ? 'text-white/80' : 'text-zinc-500'}`}>
+                  {activeProducts.length} items
+                </p>
+              </button>
+              {activeCategories.map((cat) => {
+                const active = selectedCatId === cat.id;
+                const count = activeProducts.filter((p) => matchesProductCategory(p, cat.id, activeCategories)).length;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setSelectedCatId(cat.id)}
+                    className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
+                      active
+                        ? `${theme.primaryBg} text-white border-transparent`
+                        : 'bg-white border-zinc-200 text-zinc-800 hover:border-zinc-300'
+                    }`}
+                  >
+                    <div className="w-8 h-8 rounded-lg overflow-hidden shrink-0 bg-[#EFECE6]">
+                      <ProductVisual image={cat.image} alt={cat.nameEn} className="w-full h-full" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold truncate">{lang === 'ta' ? cat.nameTa : cat.nameEn}</p>
+                      <p className={`text-[11px] font-mono ${active ? 'text-white/80' : 'text-zinc-500'}`}>
+                        {count} SKUs
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3-Column Wholesale Product Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {filteredProducts.map((prod) => {
+              const qty = wholesaleCart[prod.id] || 0;
+              const margin = prod.retailPrice - prod.wholesalePrice;
+              const marginPct = Math.round((margin / prod.retailPrice) * 100);
+              const belowMoq = qty > 0 && qty < prod.minWholesaleQty;
+              return (
+                <div
+                  key={prod.id}
+                  className="bg-white border border-zinc-200 rounded-2xl overflow-hidden flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="aspect-[4/3] bg-[#EFECE6]">
+                      <ProductVisual image={prod.image} alt={prod.nameEn} className="w-full h-full" />
+                    </div>
+                    <div className="p-4 pb-2 space-y-1">
+                      <div className="flex items-center justify-between gap-1 text-[11px] font-mono text-zinc-500">
+                        <span>{prod.sku}</span>
+                        <span className="font-semibold text-amber-800">MOQ: {prod.minWholesaleQty}</span>
+                      </div>
+                      <h3 className="text-sm font-semibold text-zinc-900 leading-snug">
+                        {lang === 'ta' ? prod.nameTa : prod.nameEn}
+                      </h3>
+                      <p className="text-[11px] text-zinc-500">
+                        {prod.packWeight} · Stock: {prod.stockPacks}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="px-4 pb-4 space-y-3">
+                    <div className="grid grid-cols-3 gap-2 py-2 border-y border-zinc-100 text-xs">
+                      <div>
+                        <span className="text-zinc-500 block text-[11px]">{t.wholesalePriceLabel}</span>
+                        <span className={`font-mono tabular-nums font-bold ${theme.primaryText}`}>
+                          ₹{prod.wholesalePrice}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500 block text-[11px]">{t.retailPriceLabel}</span>
+                        <span className="font-mono tabular-nums text-zinc-700">₹{prod.retailPrice}</span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500 block text-[11px]">Margin</span>
+                        <span className="font-mono tabular-nums text-emerald-700 font-semibold">
+                          +₹{margin} ({marginPct}%)
+                        </span>
+                      </div>
+                    </div>
+
+                    {belowMoq && (
+                      <div className="flex items-center justify-between text-[11px] text-rose-700 bg-rose-50 px-2.5 py-1 rounded-lg">
+                        <span>Min Order Qty is {prod.minWholesaleQty}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWholesaleCart((p) => ({ ...p, [prod.id]: prod.minWholesaleQty }))
+                          }
+                          className="font-semibold underline cursor-pointer"
+                        >
+                          Set {prod.minWholesaleQty}
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWholesaleCart((p) => ({
+                              ...p,
+                              [prod.id]: Math.max(0, (p[prod.id] || 0) - prod.minWholesaleQty),
+                            }))
+                          }
+                          className="px-2 py-1.5 text-[11px] font-mono border border-zinc-300 rounded-lg cursor-pointer hover:bg-zinc-50"
+                        >
+                          -{prod.minWholesaleQty}
+                        </button>
+                        <input
+                          type="number"
+                          min={0}
+                          value={qty}
+                          onChange={(e) =>
+                            setWholesaleCart((p) => ({
+                              ...p,
+                              [prod.id]: Math.max(0, Number(e.target.value)),
+                            }))
+                          }
+                          className="w-14 px-1.5 py-1 text-center text-xs font-mono font-bold border border-zinc-300 rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWholesaleCart((p) => ({
+                              ...p,
+                              [prod.id]: (p[prod.id] || 0) + prod.minWholesaleQty,
+                            }))
+                          }
+                          className={`px-2 py-1.5 text-[11px] font-mono text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                        >
+                          +{prod.minWholesaleQty}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWholesaleCart((p) => ({ ...p, [prod.id]: (p[prod.id] || 0) + 100 }))
+                          }
+                          className="px-2 py-1.5 text-[11px] font-mono border border-zinc-300 rounded-lg hover:bg-zinc-50 cursor-pointer"
+                        >
+                          +100
+                        </button>
+                      </div>
+                      <span className="text-xs font-mono font-bold tabular-nums text-zinc-900">
+                        ₹{(qty * prod.wholesalePrice).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    if (distPage === 'orders') {
+      return (
+        <div className="bg-white border border-zinc-200 rounded-2xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-4">
+            <div>
+              <h2 className="text-lg font-semibold text-zinc-900 font-display flex items-center gap-2">
+                <Truck className={`w-5 h-5 ${theme.primaryText}`} />
+                {t.distOrdersTab}
+              </h2>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                {lang === 'ta'
+                  ? 'ஃபேக்டரி ஹோல்சேல் சரக்கு ஆர்டர்களை டிராக் செய்யவும், இன்வாய்ஸ் பதிவிறக்கவும்.'
+                  : 'Track bulk shipments from factory to warehouse, download wholesale invoices, and confirm receipt.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={orderTrackInput}
+                  onChange={(e) => setOrderTrackInput(e.target.value)}
+                  placeholder={lang === 'ta' ? 'ஆர்டர் # / டிராக்கிங்...' : 'Order # or tracking...'}
+                  className="pl-8 pr-3 py-1.5 text-xs font-mono border border-zinc-300 rounded-xl w-44"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setDistPage('shop')}
+                className={`px-3.5 py-2 text-xs font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
+              >
+                + {lang === 'ta' ? 'புதிய ஆர்டர்' : 'New Bulk Order'}
+              </button>
+            </div>
+          </div>
+
+          {trackedFactoryOrder && (
+            <div className={`p-4 rounded-xl border ${theme.softBorder} ${theme.softBg} space-y-3`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className={`text-xs font-mono font-bold ${theme.primaryText}`}>
+                    Order #{trackedFactoryOrder.orderNumber} ·{' '}
+                    {trackedFactoryOrder.trackingCode || `PP-TRK-${trackedFactoryOrder.orderNumber}`}
+                  </span>
+                  <p className="text-xs text-zinc-600 mt-0.5">
+                    {trackedFactoryOrder.courierPartner || 'Pooja Freight Logistics'}
+                    {trackedFactoryOrder.estimatedDelivery
+                      ? ` · ETA: ${trackedFactoryOrder.estimatedDelivery}`
+                      : ''}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => downloadWholesaleInvoiceHtml(trackedFactoryOrder, activeDist?.gstNumber || '')}
+                    className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-zinc-300 rounded-lg flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {lang === 'ta' ? 'இன்வாய்ஸ்' : 'Download Invoice'}
+                  </button>
+                  {trackedFactoryOrder.status !== 'home_delivered' && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateOrderStage(trackedFactoryOrder.orderNumber, 'home_delivered')}
+                      className="px-2.5 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg flex items-center gap-1 cursor-pointer"
+                    >
+                      <PackageCheck className="w-3.5 h-3.5" />
+                      {lang === 'ta' ? 'ஸ்டாக் பெறப்பட்டது' : 'Mark Received'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="h-2 w-full bg-white rounded-full overflow-hidden border border-zinc-200">
+                <div
+                  className={`h-full ${theme.primaryBg} transition-all`}
+                  style={{ width: `${STAGE_META[trackedFactoryOrder.status].pct}%` }}
+                />
+              </div>
+
+              <div className="grid grid-cols-5 gap-2">
+                {trackedFactoryOrder.timeline.map((step) => (
+                  <div
+                    key={step.stage}
+                    className={`p-2 rounded-lg border text-[11px] flex flex-col gap-1 ${
+                      step.completed ? 'bg-white border-emerald-300 text-zinc-900' : 'bg-white/60 border-zinc-200 text-zinc-400'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 font-medium">
+                      <CheckCircle2
+                        className={`w-3.5 h-3.5 shrink-0 ${step.completed ? 'text-emerald-600' : 'text-zinc-300'}`}
+                      />
+                      {lang === 'ta' ? step.labelTa : step.labelEn}
+                    </span>
+                    <span className="font-mono text-[10px]">{step.timestamp}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {filteredFactoryOrders.length === 0 ? (
+            <p className="text-sm text-zinc-500 py-8 text-center">No matching wholesale factory orders found.</p>
+          ) : (
+            <div className="space-y-3">
+              {filteredFactoryOrders.map((ord) => {
+                const stage = STAGE_META[ord.status];
+                return (
+                  <div key={ord.id} className="border border-zinc-200 rounded-xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <span className={`text-sm font-mono font-bold ${theme.primaryText}`}>
+                          Order #{ord.orderNumber} · {ord.trackingCode || `PP-TRK-${ord.orderNumber}`}
+                        </span>
+                        <p className="text-xs text-zinc-500 mt-0.5">
+                          {ord.items
+                            .map((i) => `${lang === 'ta' ? i.productNameTa : i.productNameEn} × ${i.qty}`)
+                            .join(' · ')}
+                        </p>
+                        {ord.discountAmount && ord.discountAmount > 0 && (
+                          <p className="text-[11px] text-emerald-700 font-medium mt-0.5">
+                            Saved ₹{ord.discountAmount.toLocaleString('en-IN')} ({ord.couponCode})
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-mono font-bold tabular-nums text-zinc-900">
+                          ₹{ord.totalAmount.toLocaleString('en-IN')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setTrackedOrderNumber(ord.orderNumber)}
+                          className="px-2.5 py-1.5 text-xs font-medium border border-zinc-300 rounded-lg hover:bg-zinc-50 cursor-pointer"
+                        >
+                          {t.trackOrder}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInvoiceModalOrder(ord)}
+                          className="px-2.5 py-1.5 text-xs font-medium border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Receipt className="w-3 h-3" />
+                          {lang === 'ta' ? 'இன்வாய்ஸ்' : 'Invoice'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleReorderFactoryOrder(ord)}
+                          className="px-2.5 py-1.5 text-xs font-medium border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center gap-1 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          {t.reorder}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex justify-between text-[11px] font-medium pt-2 border-t border-zinc-100">
+                      <span className="text-zinc-700">
+                        {lang === 'ta' ? stage.ta : stage.en} · {ord.paymentMethod} ({ord.paymentStatus})
+                      </span>
+                      <span className="font-mono text-zinc-500">{stage.pct}%</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (distPage === 'payments') {
+      const totalPaidAmt = distAnalytics.allPaymentOrders
+        .filter((o) => o.paymentStatus === 'Paid')
+        .reduce((s, o) => s + o.totalAmount, 0);
+      const totalPendingAmt = distAnalytics.allPaymentOrders
+        .filter((o) => o.paymentStatus === 'Pending')
+        .reduce((s, o) => s + o.totalAmount, 0);
+
+      return (
+        <div className="space-y-4">
+          <div className="grid grid-cols-3 gap-4">
+            <div className="bg-white border border-zinc-200 rounded-2xl p-4">
+              <p className="text-xs text-zinc-500">{lang === 'ta' ? 'செலுத்தப்பட்ட / வசூலான தொகை' : 'Settled Payments'}</p>
+              <p className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
+                ₹{totalPaidAmt.toLocaleString('en-IN')}
+              </p>
+            </div>
+            <div className="bg-white border border-amber-200 rounded-2xl p-4">
+              <p className="text-xs text-amber-800">{lang === 'ta' ? 'நிலுவையில் உள்ள கடன்/பில்' : 'Pending Credit / Dues'}</p>
+              <p className="text-xl font-bold font-mono tabular-nums text-amber-700 mt-1">
+                ₹{totalPendingAmt.toLocaleString('en-IN')}
+              </p>
+            </div>
+            <div className="bg-white border border-zinc-200 rounded-2xl p-4">
+              <p className="text-xs text-zinc-500">{lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் தள்ளுபடி சேமிப்பு' : 'Wholesale Discounts Saved'}</p>
+              <p className={`text-xl font-bold font-mono tabular-nums mt-1 ${theme.primaryText}`}>
+                ₹{distAnalytics.totalDiscountsSaved.toLocaleString('en-IN')}
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white border border-zinc-200 rounded-2xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-zinc-900 font-display">{t.distPaymentsTab}</h2>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  {lang === 'ta'
+                    ? 'அனைத்து ஹோல்சேல் மற்றும் விற்பனை பேமெண்ட் வரலாறு + GST இன்வாய்ஸ் பதிவிறக்கம்.'
+                    : 'Complete payment history across Factory Purchases & Buyer Sales, plus downloadable GST wholesale invoices.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1 p-1 bg-zinc-100 rounded-xl">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'factory', label: 'Factory Buys' },
+                    { id: 'outbound', label: 'Buyer Collections' },
+                    { id: 'pending', label: 'Pending' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setPaymentFilter(f.id)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
+                      paymentFilter === f.id ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {filteredPaymentOrders.map((ord) => {
+                const isFactory = ord.channel === 'manufacturer_to_distributor';
+                return (
+                  <div
+                    key={ord.id}
+                    className="border border-zinc-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`font-mono font-bold ${theme.primaryText}`}>#{ord.orderNumber}</span>
+                        <span className="font-semibold text-zinc-900">
+                          {isFactory ? 'Factory Purchase' : `Sale to ${ord.buyerName}`}
+                        </span>
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            ord.paymentStatus === 'Paid' ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          · {ord.paymentStatus}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-500 font-mono">
+                        {ord.paymentMethod}
+                        {ord.paymentRef ? ` · Ref: ${ord.paymentRef}` : ''} ·{' '}
+                        {new Date(ord.createdAt).toLocaleDateString('en-IN')}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-mono font-bold tabular-nums text-zinc-900">
+                        ₹{ord.totalAmount.toLocaleString('en-IN')}
+                      </span>
+                      {ord.paymentStatus === 'Pending' && (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            placeholder="UTR / Ref"
+                            value={paymentRefDrafts[ord.id] || ''}
+                            onChange={(e) =>
+                              setPaymentRefDrafts((p) => ({ ...p, [ord.id]: e.target.value }))
+                            }
+                            className="w-24 px-2 py-1 text-[11px] font-mono border border-zinc-300 rounded-lg"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onMarkOrderPaid(
+                                ord.orderNumber,
+                                paymentRefDrafts[ord.id]?.trim() || `UTR-${ord.orderNumber}`
+                              )
+                            }
+                            className="px-2.5 py-1 text-[11px] font-semibold bg-emerald-700 text-white rounded-lg cursor-pointer"
+                          >
+                            {isFactory ? 'Pay Due' : 'Collect'}
+                          </button>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => downloadWholesaleInvoiceHtml(ord, activeDist?.gstNumber || '')}
+                        className="px-2.5 py-1 text-[11px] font-semibold border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Download className="w-3 h-3" />
+                        Invoice
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (distPage === 'sales_desk') {
+      return (
+        <div className="bg-white border border-zinc-200 rounded-2xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 pb-4">
+            <div>
+              <h2 className="text-lg font-semibold text-zinc-900 font-display">{t.distSalesDeskTab}</h2>
+              <p className="text-xs text-zinc-500 mt-1">
+                {lang === 'ta'
+                  ? 'டிஸ்ட்ரிபியூட்டர்கள் அங்கீகரிக்கப்பட்ட சப்-டிஸ்ட்ரிபியூட்டர்கள் & கடைகளுக்கு மட்டுமே ஹோல்சேல் விலையில் பில் போட முடியும்.'
+                  : 'Issue wholesale bills exclusively to Sub-Distributors, Supermarkets & Retail Shops (no direct retail consumer billing).'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAddSubDistOpen(true);
+                setDistPage('sub_distributors');
+              }}
+              className={`px-3.5 py-2 text-xs font-semibold border border-zinc-300 rounded-xl hover:bg-zinc-50 cursor-pointer flex items-center gap-1.5`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              {lang === 'ta' ? 'கடைகள் நிர்வகி / சேர்க்க' : 'Manage Sub-Distributors'}
+            </button>
+          </div>
+
+          {lastCreatedInvoice && (
+            <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-300 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs text-emerald-900 font-medium">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                <span>
+                  Wholesale Invoice #{lastCreatedInvoice.orderNumber} recorded for {lastCreatedInvoice.buyerName} · ₹
+                  {lastCreatedInvoice.totalAmount.toLocaleString('en-IN')}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 no-print">
+                <button
+                  type="button"
+                  onClick={() => downloadWholesaleInvoiceHtml(lastCreatedInvoice, activeDist?.gstNumber || '')}
+                  className="px-3 py-1.5 text-xs font-semibold bg-white border border-emerald-300 rounded-lg flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Invoice
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInvoiceModalOrder(lastCreatedInvoice)}
+                  className="px-3 py-1.5 text-xs font-semibold bg-white border border-emerald-300 rounded-lg flex items-center gap-1 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print
+                </button>
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleRecordDistributorSale} className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-7 space-y-2.5">
+              {activeProducts.map((prod) => {
+                const rate = prod.wholesalePrice;
+                const qty = saleItems[prod.id] || 0;
+                return (
+                  <div
+                    key={prod.id}
+                    className="flex items-center justify-between gap-3 p-3 border border-zinc-200 rounded-xl"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-zinc-900 truncate">
+                        {lang === 'ta' ? prod.nameTa : prod.nameEn}
+                      </p>
+                      <p className="text-xs text-zinc-500 font-mono tabular-nums">
+                        Wholesale Rate: ₹{rate} · MRP ₹{prod.retailPrice}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <input
+                        type="number"
+                        min={0}
+                        value={qty}
+                        onChange={(e) =>
+                          setSaleItems((p) => ({ ...p, [prod.id]: Math.max(0, Number(e.target.value)) }))
+                        }
+                        className="w-16 px-2 py-1.5 text-xs font-mono tabular-nums border border-zinc-300 rounded-lg text-right"
+                      />
+                      <span className="w-20 text-right text-xs font-mono tabular-nums font-semibold">
+                        ₹{(qty * rate).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className={`lg:col-span-5 ${theme.softBg} border ${theme.softBorder} rounded-2xl p-4 space-y-3`}>
+              <h4 className="text-sm font-semibold text-zinc-900">
+                {lang === 'ta' ? 'சப்-டிஸ்ட்ரிபியூட்டர் / கடை விவரம்' : 'Sub-Distributor / Shop Details'}
+              </h4>
+              <div className="flex flex-wrap gap-1.5">
+                {approvedSubDists.map((shop) => {
+                  const selected = saleBuyerId === shop.id;
+                  return (
+                    <button
+                      key={shop.id}
+                      type="button"
+                      onClick={() => selectSubDistForSale(shop)}
+                      className={`px-2.5 py-1 text-[11px] rounded-lg border cursor-pointer ${
+                        selected
+                          ? `${theme.primaryBg} text-white border-transparent font-semibold`
+                          : 'bg-white border-zinc-200 hover:border-zinc-400 text-zinc-800'
+                      }`}
+                    >
+                      {(shop.businessName || shop.name).split(' ').slice(0, 3).join(' ')}
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                required
+                type="text"
+                value={saleBuyerName}
+                onChange={(e) => {
+                  setSaleBuyerId('');
+                  setSaleBuyerName(e.target.value);
+                }}
+                placeholder="Shop / Sub-Distributor Name"
+                className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-lg bg-white"
+              />
+              <input
+                required
+                type="tel"
+                value={saleBuyerPhone}
+                onChange={(e) => setSaleBuyerPhone(e.target.value)}
+                placeholder="Phone"
+                className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-lg bg-white"
+              />
+              <input
+                required
+                type="text"
+                value={saleBuyerAddress}
+                onChange={(e) => setSaleBuyerAddress(e.target.value)}
+                placeholder="Shop / Office Delivery Address"
+                className="w-full px-3 py-2 text-xs border border-zinc-300 rounded-lg bg-white"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={salePaymentMode}
+                  onChange={(e) =>
+                    setSalePaymentMode(
+                      e.target.value as 'UPI' | 'Cash on Delivery' | 'Bank Transfer' | 'Credit 15 Days'
+                    )
+                  }
+                  className="w-full px-2.5 py-2 text-xs border border-zinc-300 rounded-lg bg-white"
+                >
+                  <option value="Credit 15 Days">Credit 15 Days</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="UPI">UPI</option>
+                  <option value="Cash on Delivery">Cash</option>
+                </select>
+                <select
+                  value={saleDiscountPct}
+                  onChange={(e) => setSaleDiscountPct(Number(e.target.value))}
+                  className="w-full px-2.5 py-2 text-xs border border-zinc-300 rounded-lg bg-white"
+                >
+                  <option value={0}>0% Disc</option>
+                  <option value={5}>5% Trade Off</option>
+                  <option value={10}>10% Bulk Off</option>
+                </select>
+              </div>
+              <div className="pt-2 border-t border-zinc-200 space-y-1 text-xs">
+                <div className="flex justify-between text-zinc-600">
+                  <span>Estimated Wholesale Margin</span>
+                  <span className="font-mono font-semibold text-emerald-700">
+                    +₹{saleEstProfit.toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-sm font-medium text-zinc-700">Invoice Total</span>
+                  <span className={`text-xl font-bold font-mono tabular-nums ${theme.primaryText}`}>
+                    ₹{saleTotal.toLocaleString('en-IN')}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={submitting || saleTotal === 0}
+                className={`w-full py-2.5 text-white text-sm font-semibold rounded-xl cursor-pointer disabled:opacity-50 ${theme.primaryBg} ${theme.primaryHover}`}
+              >
+                {submitting ? '...' : lang === 'ta' ? 'ஹோல்சேல் பில் உருவாக்கு' : 'Confirm Sub-Distributor Invoice'}
+              </button>
+            </div>
+          </form>
+        </div>
+      );
+    }
+
+    if (distPage === 'sub_distributors') {
+      return (
+        <div className="space-y-4">
+          <div className="bg-white border border-zinc-200 rounded-2xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-4">
+              <div>
+                <h2 className="text-lg font-semibold text-zinc-900 font-display flex items-center gap-2">
+                  <Users className={`w-5 h-5 ${theme.primaryText}`} />
+                  {t.distSubDistributorsTab}
+                </h2>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  {lang === 'ta'
+                    ? 'உங்கள் கீழ் பதிவு செய்த சப்-டிஸ்ட்ரிபியூட்டர்கள் & கடைகளின் விவரங்களை சரிபார்த்து ஒப்புதல் அளிக்கவும் அல்லது புதிய கடை சேர்க்கவும்.'
+                    : 'Verify & approve Sub-Distributor / Supermarket applications under your agency, onboard new retail shops, and bill wholesale stock.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddSubDistOpen((v) => !v)}
+                className={`px-4 py-2 text-xs font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
+              >
+                {addSubDistOpen
+                  ? lang === 'ta'
+                    ? 'படிவத்தை மூடு'
+                    : 'Close Form'
+                  : `+ ${lang === 'ta' ? 'புதிய சப்-டிஸ்ட்ரிபியூட்டர் / கடை சேர்க்க' : 'Add Sub-Distributor / Shop'}`}
+              </button>
+            </div>
+
+            {subDistMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-medium">
+                {subDistMsg}
+              </div>
+            )}
+
+            {addSubDistOpen && (
+              <form
+                onSubmit={handleAddSubDistributor}
+                className="p-4 rounded-xl bg-[#F8F7F4] border border-zinc-200 space-y-3 text-xs"
+              >
+                <h3 className="text-sm font-bold text-zinc-900">
+                  {lang === 'ta' ? 'புதிய கடை / சப்-டிஸ்ட்ரிபியூட்டர் சேர்க்க' : 'Add New Sub-Distributor / Retail Shop'}
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <input
+                    required
+                    value={newSubDistForm.businessName}
+                    onChange={(e) => setNewSubDistForm((p) => ({ ...p, businessName: e.target.value }))}
+                    placeholder="Shop / Business Name *"
+                    className="px-3 py-2 border border-zinc-300 rounded-lg bg-white"
+                  />
+                  <select
+                    value={newSubDistForm.businessType}
+                    onChange={(e) => setNewSubDistForm((p) => ({ ...p, businessType: e.target.value }))}
+                    className="px-3 py-2 border border-zinc-300 rounded-lg bg-white"
+                  >
+                    <option value="Retail Pooja Store">Retail Pooja Store</option>
+                    <option value="Supermarket">Supermarket</option>
+                    <option value="Sub-Distributor Wholesale">Sub-Distributor Wholesale</option>
+                    <option value="General Provision Store">General Provision Store</option>
+                  </select>
+                  <input
+                    value={newSubDistForm.name}
+                    onChange={(e) => setNewSubDistForm((p) => ({ ...p, name: e.target.value }))}
+                    placeholder="Owner / Contact Person"
+                    className="px-3 py-2 border border-zinc-300 rounded-lg bg-white"
+                  />
+                  <input
+                    required
+                    type="tel"
+                    value={newSubDistForm.phone}
+                    onChange={(e) => setNewSubDistForm((p) => ({ ...p, phone: e.target.value }))}
+                    placeholder="Phone Number *"
+                    className="px-3 py-2 border border-zinc-300 rounded-lg bg-white"
+                  />
+                  <input
+                    type="email"
+                    value={newSubDistForm.email}
+                    onChange={(e) => setNewSubDistForm((p) => ({ ...p, email: e.target.value }))}
+                    placeholder="Email (optional)"
+                    className="px-3 py-2 border border-zinc-300 rounded-lg bg-white"
+                  />
+                  <input
+                    value={newSubDistForm.city}
+                    onChange={(e) => setNewSubDistForm((p) => ({ ...p, city: e.target.value }))}
+                    placeholder="City / Town"
+                    className="px-3 py-2 border border-zinc-300 rounded-lg bg-white"
+                  />
+                  <input
+                    value={newSubDistForm.gstNumber}
+                    onChange={(e) => setNewSubDistForm((p) => ({ ...p, gstNumber: e.target.value }))}
+                    placeholder="GSTIN (optional)"
+                    className="px-3 py-2 border border-zinc-300 rounded-lg bg-white font-mono"
+                  />
+                  <input
+                    value={newSubDistForm.tradeLicenseNo}
+                    onChange={(e) => setNewSubDistForm((p) => ({ ...p, tradeLicenseNo: e.target.value }))}
+                    placeholder="Shop License No."
+                    className="px-3 py-2 border border-zinc-300 rounded-lg bg-white font-mono"
+                  />
+                  <input
+                    type="password"
+                    value={newSubDistForm.password}
+                    onChange={(e) => setNewSubDistForm((p) => ({ ...p, password: e.target.value }))}
+                    placeholder="Portal Password (default: shop123)"
+                    className="px-3 py-2 border border-zinc-300 rounded-lg bg-white"
+                  />
+                </div>
+                <input
+                  value={newSubDistForm.address}
+                  onChange={(e) => setNewSubDistForm((p) => ({ ...p, address: e.target.value }))}
+                  placeholder="Full Shop / Office Delivery Address"
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-white"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    className={`px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                  >
+                    {lang === 'ta' ? 'கடையை சேர்த்து அங்கீகரி' : 'Save & Approve Sub-Distributor'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {pendingSubDists.length > 0 && (
+              <div className="space-y-3">
+                <h3 className="text-xs font-bold text-indigo-900 uppercase tracking-wide">
+                  {lang === 'ta' ? 'ஒப்புதல் காத்திருக்கும் விண்ணப்பங்கள்' : 'Pending Sub-Distributor / Shop Approvals'} (
+                  {pendingSubDists.length})
+                </h3>
+                {pendingSubDists.map((u) => (
+                  <div
+                    key={u.id}
+                    className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-start justify-between gap-4 text-xs"
+                  >
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-zinc-900">{u.businessName || u.name}</span>
+                        <span className="px-2 py-0.5 rounded-md bg-white border border-indigo-200 text-indigo-800 text-[11px] font-medium">
+                          {u.businessType || 'Retail Shop'}
+                        </span>
+                      </div>
+                      <p className="text-zinc-700">
+                        {u.name} · {u.phone} {u.email ? `· ${u.email}` : ''} · {u.city}
+                      </p>
+                      <p className="text-zinc-600">{u.address}</p>
+                      <p className="font-mono text-[11px] text-zinc-600">
+                        GSTIN: {u.gstNumber || 'Unregistered'} · License: {u.tradeLicenseNo || 'Pending'}
+                      </p>
+                    </div>
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                      <input
+                        type="text"
+                        placeholder="Rejection note (optional)"
+                        value={subDistRejectDrafts[u.id] || ''}
+                        onChange={(e) =>
+                          setSubDistRejectDrafts((p) => ({ ...p, [u.id]: e.target.value }))
+                        }
+                        className="px-2.5 py-1.5 text-xs border border-zinc-300 rounded-lg bg-white w-44"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => onVerifyUser(u.id, 'approve')}
+                        className="px-3.5 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg cursor-pointer hover:bg-emerald-800"
+                      >
+                        {lang === 'ta' ? 'ஏற்றுக்கொள்' : 'Approve'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onVerifyUser(u.id, 'reject', subDistRejectDrafts[u.id] || 'Incomplete shop documents')
+                        }
+                        className="px-3 py-1.5 text-xs font-semibold bg-white border border-rose-300 text-rose-700 rounded-lg cursor-pointer hover:bg-rose-50"
+                      >
+                        {lang === 'ta' ? 'நிராகரி' : 'Reject'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-bold text-zinc-700 uppercase tracking-wide">
+                {lang === 'ta' ? 'அங்கீகரிக்கப்பட்ட சப்-டிஸ்ட்ரிபியூட்டர்கள் & கடைகள்' : 'Approved Sub-Distributors & Shops'} (
+                {approvedSubDists.length})
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {approvedSubDists.map((u) => {
+                  const shopOrders = distAnalytics.mySubDistSales.filter(
+                    (o) => o.buyerId === u.id || o.buyerName === (u.businessName || u.name)
+                  );
+                  const spent = shopOrders.reduce((s, o) => s + o.totalAmount, 0);
+                  const due = shopOrders
+                    .filter((o) => o.paymentStatus === 'Pending')
+                    .reduce((s, o) => s + o.totalAmount, 0);
+
+                  return (
+                    <div
+                      key={u.id}
+                      className="border border-zinc-200 rounded-xl p-4 flex flex-col justify-between gap-3 text-xs bg-white"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-zinc-900 truncate">
+                              {u.businessName || u.name}
+                            </p>
+                            <p className="text-[11px] text-zinc-500">
+                              {u.businessType || 'Retail Shop'} · {u.city}
+                            </p>
+                          </div>
+                          <span className="text-[11px] font-semibold text-emerald-700 shrink-0">Approved</span>
+                        </div>
+                        <p className="text-zinc-700">
+                          {u.name} · {u.phone}
+                        </p>
+                        <p className="text-zinc-500">{u.address}</p>
+                        <p className="font-mono text-[11px] text-zinc-500">
+                          GSTIN: {u.gstNumber || 'Unregistered'} · Lic: {u.tradeLicenseNo || 'Verified'}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-zinc-100">
+                        <div className="font-mono text-[11px]">
+                          <span className="text-zinc-700 font-semibold">
+                            {shopOrders.length} orders · ₹{spent.toLocaleString('en-IN')}
+                          </span>
+                          {due > 0 && (
+                            <span className="block text-amber-700 font-semibold">
+                              Due: ₹{due.toLocaleString('en-IN')}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            selectSubDistForSale(u);
+                            setDistPage('sales_desk');
+                          }}
+                          className={`px-3 py-1.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                        >
+                          {lang === 'ta' ? 'பில் போடு' : 'Bill Wholesale'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {rejectedSubDists.length > 0 && (
+                <p className="text-[11px] text-zinc-500">
+                  {rejectedSubDists.length} rejected shop application(s) archived.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (distPage === 'inventory') {
+      return (
+        <div className="space-y-4">
+          <div className="bg-white border border-zinc-200 rounded-2xl p-6 space-y-4">
+            <div>
+              <h2 className="text-lg font-semibold text-zinc-900 font-display">
+                {lang === 'ta' ? 'டிஸ்ட்ரிபியூட்டர் குடோன் கையிருப்பு' : 'My Warehouse Stock Inventory'}
+              </h2>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                {lang === 'ta'
+                  ? 'குறைவான கையிருப்பு உள்ள பொருட்களை MOQ அளவில் உடனே ஆர்டர் செய்யலாம்.'
+                  : 'Live stock on hand calculated from Factory Wholesale orders minus Sales Desk invoices.'}
+              </p>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-zinc-200 text-zinc-500">
+                    <th className="py-2 font-medium">Product</th>
+                    <th className="py-2 font-medium text-right">Bought</th>
+                    <th className="py-2 font-medium text-right">Sold</th>
+                    <th className="py-2 font-medium text-right">On Hand</th>
+                    <th className="py-2 font-medium text-right">Restock</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100">
+                  {distAnalytics.skuInventory.map(({ prod, bought, sold, onHand }) => (
+                    <tr key={prod.id}>
+                      <td className="py-2.5 pr-2 font-medium text-zinc-900">
+                        {lang === 'ta' ? prod.nameTa : prod.nameEn}
+                        <span className="block text-[10px] text-zinc-400 font-mono">
+                          {prod.sku} · MOQ {prod.minWholesaleQty}
+                        </span>
+                      </td>
+                      <td className="py-2.5 text-right font-mono tabular-nums">{bought}</td>
+                      <td className="py-2.5 text-right font-mono tabular-nums">{sold}</td>
+                      <td
+                        className={`py-2.5 text-right font-mono tabular-nums font-bold ${
+                          onHand < 50 ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {onHand}
+                      </td>
+                      <td className="py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWholesaleCart((prev) => ({
+                              ...prev,
+                              [prod.id]: Math.max(prod.minWholesaleQty, (prev[prod.id] || 0) + prod.minWholesaleQty),
+                            }));
+                            setCartOpen(true);
+                          }}
+                          className={`px-2.5 py-1 text-[11px] font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+                        >
+                          +{prod.minWholesaleQty}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="bg-white border border-zinc-200 rounded-2xl p-6 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-zinc-900 font-display">
+                {lang === 'ta' ? 'கடன் வசூல் கணக்கு (Credit 15 Days)' : 'Pending Buyer Credit Ledger'}
+              </h3>
+              <span className="text-sm font-mono font-bold text-amber-700">
+                Due: ₹{distAnalytics.pendingCreditAmount.toLocaleString('en-IN')}
+              </span>
+            </div>
+
+            {distAnalytics.pendingCreditOrders.length === 0 ? (
+              <p className="text-xs text-emerald-700 font-medium py-2">
+                {lang === 'ta' ? 'அனைத்து கடன் பில்களும் வசூலிக்கப்பட்டுவிட்டன!' : 'All buyer invoices are settled!'}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {distAnalytics.pendingCreditOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="border border-zinc-200 rounded-xl p-3 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-zinc-900 truncate">{ord.buyerName}</p>
+                      <p className="font-mono text-[11px] text-zinc-500">
+                        #{ord.orderNumber} · {ord.paymentMethod}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono font-bold tabular-nums">
+                        ₹{ord.totalAmount.toLocaleString('en-IN')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onMarkOrderPaid(ord.orderNumber, `COL-${ord.orderNumber}`)}
+                        className="px-2.5 py-1 text-[11px] font-semibold bg-emerald-700 text-white rounded-lg cursor-pointer"
+                      >
+                        {lang === 'ta' ? 'பணம் பெற்றது' : 'Mark Paid'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (distPage === 'reports') {
+      const totalMargin = distAnalytics.subDistProfit;
+      const maxChannel = Math.max(distAnalytics.totalStockPurchased, distAnalytics.subDistRevenue, 1);
+
+      return (
+        <div className="bg-white border border-zinc-200 rounded-2xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-4">
+            <div>
+              <h2 className="text-lg font-semibold text-zinc-900 font-display">
+                {activeDist?.businessName} — {t.distReportsTab}
+              </h2>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                {lang === 'ta'
+                  ? 'தொழிற்சாலை ஹோல்சேல் கொள்முதல், சப்-டிஸ்ட்ரிபியூட்டர் / கடை விற்பனை மற்றும் நிகர லாப ரிப்போர்ட்.'
+                  : 'Complete distributor revenue, factory wholesale purchases, sub-distributor/shop sales margins, and discount savings report.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 no-print">
+              <button
+                type="button"
+                onClick={handleExportDistCsv}
+                className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white rounded-xl cursor-pointer ${theme.primaryBg}`}
+              >
+                <Download className="w-3.5 h-3.5" />
+                {t.exportCsv}
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-zinc-300 rounded-xl cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                {t.printReport}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className={`rounded-xl p-4 text-white bg-gradient-to-br ${theme.gradientHero}`}>
+              <p className="text-[11px] opacity-90">{lang === 'ta' ? 'மொத்த வியாபாரம்' : 'Total Revenue Brought'}</p>
+              <p className="text-xl font-bold font-mono tabular-nums mt-1">
+                ₹{distAnalytics.totalRevenueBrought.toLocaleString('en-IN')}
+              </p>
+            </div>
+            <div className="bg-[#F8F7F4] border border-zinc-200 rounded-xl p-4">
+              <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'ஃபேக்டரி கொள்முதல்' : 'Factory Purchases'}</p>
+              <p className="text-xl font-bold font-mono tabular-nums text-zinc-900 mt-1">
+                ₹{distAnalytics.totalStockPurchased.toLocaleString('en-IN')}
+              </p>
+              <p className="text-[10px] text-zinc-500 font-mono">
+                {distAnalytics.factoryPurchases.length} orders
+              </p>
+            </div>
+            <div className="bg-[#F8F7F4] border border-zinc-200 rounded-xl p-4">
+              <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'நிகர லாபம்' : 'Wholesale Net Margin'}</p>
+              <p className="text-xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
+                ₹{totalMargin.toLocaleString('en-IN')}
+              </p>
+              <p className="text-[10px] text-zinc-500 font-mono">
+                {distAnalytics.allOutboundSales.length} sales
+              </p>
+            </div>
+            <div className="bg-[#F8F7F4] border border-zinc-200 rounded-xl p-4">
+              <p className="text-[11px] text-zinc-500">{lang === 'ta' ? 'தள்ளுபடி சேமிப்பு' : 'Discounts Saved'}</p>
+              <p className={`text-xl font-bold font-mono tabular-nums mt-1 ${theme.primaryText}`}>
+                ₹{distAnalytics.totalDiscountsSaved.toLocaleString('en-IN')}
+              </p>
+              <p className="text-[10px] text-zinc-500 font-mono">Partner {partnerDiscountPct}%</p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5 pt-2">
+            <h3 className="text-xs font-semibold text-zinc-700 uppercase tracking-wide">
+              {lang === 'ta' ? 'விற்பனை & கொள்முதல் பிரிவு' : 'Channel Revenue Breakdown'}
+            </h3>
+            {[
+              {
+                label: lang === 'ta' ? 'ஃபேக்டரி ஹோல்சேல் கொள்முதல்' : 'Factory Wholesale Purchases',
+                val: distAnalytics.totalStockPurchased,
+                bar: 'bg-amber-600',
+              },
+              {
+                label: lang === 'ta' ? 'சப்-டிஸ்ட்ரிபியூட்டர் / கடை விற்பனை' : 'Sub-Distributor & Shop Wholesale Sales',
+                val: distAnalytics.subDistRevenue,
+                bar: 'bg-indigo-600',
+              },
+            ].map((row) => (
+              <div key={row.label} className="space-y-1 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-zinc-700 font-medium">{row.label}</span>
+                  <span className="font-mono font-bold tabular-nums">₹{row.val.toLocaleString('en-IN')}</span>
+                </div>
+                <div className="h-2 w-full bg-zinc-100 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full ${row.bar} rounded-full`}
+                    style={{ width: `${Math.round((row.val / maxChannel) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="overflow-x-auto pt-2">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-zinc-200 text-zinc-500">
+                  <th className="py-2 font-medium">Distributor</th>
+                  <th className="py-2 font-medium text-right">Shops</th>
+                  <th className="py-2 font-medium text-right">Factory ₹</th>
+                  <th className="py-2 font-medium text-right">Sub-Dist Sales ₹</th>
+                  <th className="py-2 font-medium text-right">Total Brought ₹</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {distAnalytics.allDistributorStats.map((d) => (
+                  <tr key={d.id} className={d.id === activeDistId ? `${theme.softBg} font-semibold` : ''}>
+                    <td className="py-2.5 pr-2">
+                      {d.name}{' '}
+                      <span className="text-zinc-500 font-normal">
+                        · {d.city} ({d.discountPct}% off)
+                      </span>
+                    </td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">{d.shopCount}</td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">
+                      ₹{d.factoryBuys.toLocaleString('en-IN')}
+                    </td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">
+                      ₹{d.wholesaleOut.toLocaleString('en-IN')}
+                    </td>
+                    <td className={`py-2.5 text-right font-mono tabular-nums font-bold ${theme.primaryText}`}>
+                      ₹{d.totalBrought.toLocaleString('en-IN')}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    // Desktop Profile View
+    return (
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-6 bg-white border border-zinc-200 rounded-2xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className={`w-11 h-11 rounded-full ${theme.primaryBg} text-white flex items-center justify-center font-bold shrink-0`}
+              >
+                {(activeDist?.businessName || 'D').charAt(0)}
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-zinc-900 truncate">{activeDist?.businessName}</h2>
+                <p className="text-xs text-zinc-500 truncate">
+                  {activeDist?.name} · {partnerDiscountPct}% Partner Discount
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={openProfileEdit}
+                className="px-2.5 py-1.5 text-xs font-semibold border border-zinc-300 rounded-lg hover:bg-zinc-50 cursor-pointer flex items-center gap-1"
+              >
+                <Pencil className="w-3 h-3" />
+                {editingProfile ? (lang === 'ta' ? 'ரத்து' : 'Cancel') : lang === 'ta' ? 'திருத்து' : 'Edit'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className={`px-2.5 py-1.5 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+              >
+                {t.signIn} / {t.signUp}
+              </button>
+            </div>
+          </div>
+
+          {profileSavedMsg && (
+            <p className="text-xs text-emerald-700 font-medium">
+              {lang === 'ta' ? 'ஏஜென்சி விவரங்கள் சேமிக்கப்பட்டன.' : 'Partner profile & business details saved.'}
+            </p>
+          )}
+
+          {editingProfile ? (
+            <form onSubmit={handleSaveProfile} className="space-y-2.5 text-xs">
+              <input
+                required
+                value={profileDraft.businessName}
+                onChange={(e) => setProfileDraft((p) => ({ ...p, businessName: e.target.value }))}
+                placeholder="Business / Agency Name"
+                className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  value={profileDraft.businessType}
+                  onChange={(e) => setProfileDraft((p) => ({ ...p, businessType: e.target.value }))}
+                  placeholder="Business Type"
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                />
+                <input
+                  value={profileDraft.gstNumber}
+                  onChange={(e) => setProfileDraft((p) => ({ ...p, gstNumber: e.target.value }))}
+                  placeholder="GSTIN"
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg font-mono"
+                />
+                <input
+                  value={profileDraft.tradeLicenseNo}
+                  onChange={(e) => setProfileDraft((p) => ({ ...p, tradeLicenseNo: e.target.value }))}
+                  placeholder="Trade License No."
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg font-mono"
+                />
+                <input
+                  value={profileDraft.panNumber}
+                  onChange={(e) => setProfileDraft((p) => ({ ...p, panNumber: e.target.value }))}
+                  placeholder="PAN Number"
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg font-mono"
+                />
+                <input
+                  required
+                  value={profileDraft.phone}
+                  onChange={(e) => setProfileDraft((p) => ({ ...p, phone: e.target.value }))}
+                  placeholder="Phone"
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                />
+                <input
+                  required
+                  value={profileDraft.city}
+                  onChange={(e) => setProfileDraft((p) => ({ ...p, city: e.target.value }))}
+                  placeholder="City"
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+                />
+              </div>
+              <textarea
+                rows={2}
+                required
+                value={profileDraft.address}
+                onChange={(e) => setProfileDraft((p) => ({ ...p, address: e.target.value }))}
+                placeholder="Address"
+                className="w-full px-3 py-2 border border-zinc-300 rounded-lg"
+              />
+              <label className="flex items-center justify-between gap-2 p-2.5 border border-dashed border-zinc-300 rounded-lg cursor-pointer bg-zinc-50">
+                <span className="flex items-center gap-1.5 text-zinc-700 truncate">
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  {profileDraft.businessDocName || 'Upload GST / Trade License Certificate'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*,.pdf"
+                  className="hidden"
+                  onChange={(e) => handleProfileDocUpload(e.target.files?.[0])}
+                />
+              </label>
+              <button
+                type="submit"
+                className={`px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${theme.primaryBg}`}
+              >
+                {lang === 'ta' ? 'சேமி' : 'Save Business Details'}
+              </button>
+            </form>
+          ) : (
+            <div className="space-y-2 text-xs text-zinc-700">
+              <div className="flex items-center gap-2">
+                <User className="w-4 h-4 text-zinc-400" />
+                <span>
+                  {activeDist?.phone} · {activeDist?.city}
+                </span>
+              </div>
+              <div className="flex items-start gap-2">
+                <MapPin className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
+                <span>{activeDist?.address}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-zinc-100 font-mono text-[11px]">
+                <div>
+                  <span className="text-zinc-400 block">GSTIN</span>
+                  <span className="font-semibold">{activeDist?.gstNumber || 'Not set'}</span>
+                </div>
+                <div>
+                  <span className="text-zinc-400 block">Trade License</span>
+                  <span className="font-semibold">{activeDist?.tradeLicenseNo || 'Verified'}</span>
+                </div>
+                <div>
+                  <span className="text-zinc-400 block">Business Type</span>
+                  <span>{activeDist?.businessType || 'Wholesale'}</span>
+                </div>
+                <div>
+                  <span className="text-zinc-400 block">Document</span>
+                  <span className="text-emerald-700 flex items-center gap-1">
+                    <FileText className="w-3 h-3" />
+                    {activeDist?.businessDocName || 'Verified on file'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="lg:col-span-6 bg-white border border-zinc-200 rounded-2xl p-6 space-y-4">
+          <h3 className="text-base font-bold text-zinc-900 font-display">{t.paymentDetails}</h3>
+          <div className="space-y-3 text-xs">
+            <div className="p-3 rounded-xl border border-zinc-200 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CreditCard className={`w-4 h-4 ${theme.primaryText}`} />
+                <span className="font-semibold">GSTIN</span>
+              </div>
+              <input
+                type="text"
+                value={gstNumber}
+                onChange={(e) => setGstNumber(e.target.value)}
+                className="px-2.5 py-1.5 border border-zinc-300 rounded-lg font-mono w-44"
+              />
+            </div>
+            <div className="p-3 rounded-xl border border-zinc-200 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Building2 className={`w-4 h-4 ${theme.primaryText}`} />
+                <span className="font-semibold">Bank Account</span>
+              </div>
+              <input
+                type="text"
+                value={bankAccount}
+                onChange={(e) => setBankAccount(e.target.value)}
+                className="px-2.5 py-1.5 border border-zinc-300 rounded-lg font-mono w-48"
+              />
+            </div>
+            <div className="p-3 rounded-xl border border-zinc-200 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Wallet className={`w-4 h-4 ${theme.primaryText}`} />
+                <span className="font-semibold">Business UPI</span>
+              </div>
+              <input
+                type="text"
+                value={upiId}
+                onChange={(e) => setUpiId(e.target.value)}
+                className="px-2.5 py-1.5 border border-zinc-300 rounded-lg font-mono w-44"
+              />
+            </div>
+          </div>
         </div>
       </div>
+    );
+  };
 
-      <div className="flex-1 max-w-6xl w-full mx-auto px-6 py-8">{renderSectionBody()}</div>
+  return (
+    <div className="min-h-full flex bg-[#F8F7F4]">
+      {/* Desktop B2B SaaS Left Sidebar */}
+      <aside className="hidden lg:flex w-60 shrink-0 bg-white border-r border-zinc-200 flex-col justify-between no-print">
+        <div>
+          <div className="h-16 px-4 border-b border-zinc-200/80 flex items-center">
+            <button
+              type="button"
+              onClick={() => setDistPage('dashboard')}
+              className="text-left cursor-pointer w-full"
+            >
+              <BrandLogo
+                size="sm"
+                textClassName={`text-sm ${theme.primaryText}`}
+                subText={lang === 'ta' ? 'பி2பி பார்ட்னர் தளம்' : 'B2B Partner ERP'}
+              />
+            </button>
+          </div>
 
-      {/* Wholesale Bulk Cart Drawer */}
+          <nav className="p-3 space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = distPage === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setDistPage(item.id)}
+                  className={`w-full px-3 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                    active
+                      ? `${theme.softBg} ${theme.primaryText} font-semibold`
+                      : 'text-zinc-600 hover:bg-zinc-100/70 hover:text-zinc-900'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.badge && (
+                    <span
+                      className={`text-[10px] font-mono font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
+                        active ? 'bg-white/80 text-zinc-900' : 'bg-zinc-100 text-zinc-600'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Bottom Pinned Partner Identity Card */}
+        <div className="p-3 border-t border-zinc-200/80">
+          <div className="p-3 rounded-xl bg-[#F8F7F4] border border-zinc-200/80 space-y-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`w-8 h-8 rounded-full ${theme.primaryBg} text-white flex items-center justify-center text-xs font-bold shrink-0`}
+              >
+                {(activeDist?.businessName || 'D').charAt(0)}
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-zinc-900 truncate">
+                  {activeDist?.businessName || activeDist?.name}
+                </p>
+                <p className="text-[10px] font-mono text-zinc-500 truncate">
+                  {activeDist?.city} · {partnerDiscountPct}% off
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="w-full py-1.5 text-[11px] font-semibold bg-white border border-zinc-300 rounded-lg hover:bg-zinc-50 flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <LogIn className="w-3 h-3" />
+              <span>{lang === 'ta' ? 'கணக்கு மாற்று' : 'Switch / Apply'}</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Clean Contextual Top Workspace Bar (Notification Bell + Bulk Cart) */}
+        <header className="bg-white/95 backdrop-blur-md border-b border-zinc-200/80 sticky top-0 z-30 no-print">
+          <div className="px-6 h-16 flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <h1 className="text-base font-bold font-display text-zinc-900 truncate">{activeNavMeta.label}</h1>
+              <p className="text-xs text-zinc-500 truncate">{activeNavMeta.subtitle}</p>
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setNotificationsOpen((v) => !v)}
+                  className="h-10 w-10 flex items-center justify-center relative rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 cursor-pointer"
+                  aria-label="Notifications"
+                >
+                  <Bell className="w-4 h-4" />
+                  {unreadNotifCount > 0 && (
+                    <span
+                      className={`absolute -top-1 -right-1 ${theme.primaryBg} text-white text-[10px] font-mono font-bold tabular-nums min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center`}
+                    >
+                      {unreadNotifCount}
+                    </span>
+                  )}
+                </button>
+
+                {notificationsOpen && (
+                  <div className="absolute right-0 mt-2 w-80 bg-white border border-zinc-200 rounded-2xl shadow-xl p-4 space-y-3 z-50">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h3 className="text-sm font-bold text-zinc-900 font-display">
+                          {lang === 'ta' ? 'அறிவிப்புகள்' : 'Partner Alerts'}
+                        </h3>
+                        <p className="text-[11px] text-zinc-500">{unreadNotifCount} unread updates</p>
+                      </div>
+                      {unreadNotifCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const all: Record<string, boolean> = {};
+                            distNotifications.forEach((n) => {
+                              all[n.id] = true;
+                            });
+                            setReadNotifIds(all);
+                          }}
+                          className={`text-[11px] font-semibold cursor-pointer ${theme.primaryText}`}
+                        >
+                          {lang === 'ta' ? 'அனைத்தும் படித்தது' : 'Mark read'}
+                        </button>
+                      )}
+                    </div>
+                    <div className="divide-y divide-zinc-100 max-h-72 overflow-y-auto">
+                      {distNotifications.map((n) => {
+                        const read = !!readNotifIds[n.id];
+                        return (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => {
+                              setReadNotifIds((p) => ({ ...p, [n.id]: true }));
+                              setNotificationsOpen(false);
+                              setDistPage(n.targetView);
+                            }}
+                            className={`w-full py-2.5 px-2 text-left flex items-start justify-between gap-2 hover:bg-zinc-50 rounded-xl cursor-pointer ${
+                              read ? 'opacity-65' : ''
+                            }`}
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <p className="text-xs font-semibold text-zinc-900 truncate">{n.title}</p>
+                              <p className="text-[11px] text-zinc-500 truncate">{n.subtitle}</p>
+                            </div>
+                            {!read && (
+                              <span className={`text-[10px] font-semibold shrink-0 ${theme.primaryText}`}>New</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setCartOpen(true)}
+                className={`h-10 flex items-center gap-2 px-4 text-xs font-semibold text-white rounded-xl cursor-pointer whitespace-nowrap ${theme.primaryBg} ${theme.primaryHover}`}
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span>
+                  {lang === 'ta' ? 'பல்க் கூடை' : 'Bulk Cart'} ({wholesalePacksCount})
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Compact Mobile-Break Fallback Strip for Tablet Widths < lg */}
+          <div className="lg:hidden px-6 pb-2.5 flex items-center gap-2 overflow-x-auto">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setDistPage(item.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer ${
+                  distPage === item.id
+                    ? `${theme.primaryBg} text-white`
+                    : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </header>
+
+        <main className="flex-1 p-6 max-w-6xl w-full mx-auto">{renderDesktopSection()}</main>
+      </div>
+
+      {/* Wholesale Bulk Cart Slide-Over Drawer */}
       {cartOpen && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex justify-end">
           <div className="w-full max-w-md bg-white h-full flex flex-col shadow-2xl border-l border-zinc-200">
@@ -3016,7 +5157,6 @@ export function DistributorPortal({
 
             {wholesaleEntries.length > 0 && (
               <div className="p-6 border-t border-zinc-200 bg-[#F8F7F4] space-y-3.5">
-                {/* Special Distributor Coupon Code */}
                 <div className="space-y-1.5">
                   <div className="flex gap-2">
                     <div className="relative flex-1">
@@ -3121,7 +5261,7 @@ export function DistributorPortal({
                   type="button"
                   disabled={submitting || hasMoqViolation}
                   onClick={handlePlaceWholesaleOrder}
-                  className={`w-full py-3 text-white text-sm font-semibold rounded-lg cursor-pointer disabled:opacity-50 ${theme.primaryBg} ${theme.primaryHover}`}
+                  className={`w-full py-3 text-white text-sm font-semibold rounded-xl cursor-pointer disabled:opacity-50 ${theme.primaryBg} ${theme.primaryHover}`}
                 >
                   {submitting ? '...' : t.checkout}
                 </button>

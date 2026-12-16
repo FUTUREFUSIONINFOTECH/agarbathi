@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { APP_LOGO_URL, APP_NAME_EN } from '../data/seedData.ts';
+import { resolveMediaUrl } from '../assets/media.ts';
 
 interface BrandLogoProps {
   size?: 'sm' | 'md' | 'lg' | 'xl';
@@ -34,7 +35,7 @@ export function BrandLogo({
       >
         {!imgError ? (
           <img
-            src={APP_LOGO_URL}
+            src={resolveMediaUrl(APP_LOGO_URL)}
             alt={APP_NAME_EN}
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}

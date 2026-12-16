@@ -1,4 +1,4 @@
-import type { AppStoreState, CategoryItem, OfferCoupon, OrderStage, OrderTimelineEntry } from '../types.ts';
+import type { AppStoreState, CategoryItem, OfferCoupon, OrderChannel, OrderStage, OrderTimelineEntry } from '../types.ts';
 
 export const APP_LOGO_URL = '/assets/aistudio/WhatsApp_Image_2026-12-16_at_11.19.23_AM_07081b93.jpeg';
 export const APP_NAME_EN = 'Pooja Products Manufactures';
@@ -135,17 +135,40 @@ export const DEFAULT_OFFERS: OfferCoupon[] = [
   },
 ];
 
-export function buildTimeline(currentStage: OrderStage, baseDateIso: string): OrderTimelineEntry[] {
+export type DeliveryKind = 'home' | 'distributor_office' | 'shop_office';
+
+export function getDeliveryKindForChannel(channel: OrderChannel): DeliveryKind {
+  if (channel === 'manufacturer_to_distributor') return 'distributor_office';
+  if (channel === 'distributor_to_subdistributor') return 'shop_office';
+  return 'home';
+}
+
+export function buildTimeline(
+  currentStage: OrderStage,
+  baseDateIso: string,
+  deliveryKind: DeliveryKind = 'home'
+): OrderTimelineEntry[] {
   const currentIdx = ORDER_STAGES.findIndex((s) => s.stage === currentStage);
   const baseTime = new Date(baseDateIso).getTime();
 
   return ORDER_STAGES.map((item, idx) => {
     const completed = idx <= currentIdx;
     const stepTime = new Date(baseTime + idx * 1000 * 60 * 60 * 5);
+    let labelEn = item.labelEn;
+    let labelTa = item.labelTa;
+    if (item.stage === 'home_delivered') {
+      if (deliveryKind === 'distributor_office') {
+        labelEn = 'Delivered to Distributor Office';
+        labelTa = 'டிஸ்ட்ரிபியூட்டர் ஆபிஸில் பெறப்பட்டது';
+      } else if (deliveryKind === 'shop_office') {
+        labelEn = 'Delivered to Shop / Office';
+        labelTa = 'கடை / ஆபிஸில் பெறப்பட்டது';
+      }
+    }
     return {
       stage: item.stage,
-      labelEn: item.labelEn,
-      labelTa: item.labelTa,
+      labelEn,
+      labelTa,
       completed,
       timestamp: completed
         ? stepTime.toLocaleString('en-IN', {
@@ -287,6 +310,28 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       email: 'karthik.mdu@example.in',
       city: 'Madurai',
       address: '14 West Masi Street, Madurai 625001',
+      addresses: [
+        {
+          id: 'addr-cust-1-home',
+          label: 'Home',
+          recipientName: 'Karthik Subramanian',
+          phone: '+91 98421 44120',
+          addressLine: '14 West Masi Street',
+          city: 'Madurai',
+          pincode: '625001',
+          isDefault: true,
+        },
+        {
+          id: 'addr-cust-1-work',
+          label: 'Office',
+          recipientName: 'Karthik Subramanian',
+          phone: '+91 98421 44120',
+          addressLine: '42 Bypass Road, Near Kalavasal',
+          city: 'Madurai',
+          pincode: '625016',
+          isDefault: false,
+        },
+      ],
       role: 'customer',
       verificationStatus: 'approved',
       verifiedAt: '2026-11-12T09:30:00Z',
@@ -300,6 +345,18 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       email: 'priya.v@example.in',
       city: 'Chennai',
       address: '28 Kapaleeshwarar Sannadhi, Mylapore, Chennai 600004',
+      addresses: [
+        {
+          id: 'addr-cust-2-home',
+          label: 'Home',
+          recipientName: 'Priya Venkatesh',
+          phone: '+91 94440 88219',
+          addressLine: '28 Kapaleeshwarar Sannadhi, Mylapore',
+          city: 'Chennai',
+          pincode: '600004',
+          isDefault: true,
+        },
+      ],
       role: 'customer',
       verificationStatus: 'approved',
       verifiedAt: '2026-11-24T12:00:00Z',
@@ -363,6 +420,60 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       role: 'distributor',
       verificationStatus: 'pending',
       createdAt: '2026-12-12T10:15:00Z',
+    },
+    {
+      id: 'subdist-1',
+      name: 'Murugesan K',
+      businessName: 'Theni Pandian Pooja Wholesale',
+      businessType: 'Supermarket & Pooja Store',
+      gstNumber: '33AAKFP5120M1Z4',
+      tradeLicenseNo: 'TN-THN-2025-3310',
+      parentDistributorId: 'dist-1',
+      parentDistributorName: 'Sri Murugan Agencies',
+      phone: '+91 96290 55418',
+      email: 'pandian.pooja@example.in',
+      city: 'Theni',
+      address: '104 Periyakulam Rd, Theni 625531',
+      role: 'sub_distributor',
+      verificationStatus: 'approved',
+      verifiedAt: '2026-11-05T10:00:00Z',
+      verifiedBy: 'Muruganandam S',
+      createdAt: '2026-11-05T09:30:00Z',
+    },
+    {
+      id: 'subdist-2',
+      name: 'Lakshmi Narayanan',
+      businessName: 'Sri Ganesh Pooja Stores',
+      businessType: 'Pooja Retail Shop',
+      tradeLicenseNo: 'TN-MDU-2025-6104',
+      parentDistributorId: 'dist-1',
+      parentDistributorName: 'Sri Murugan Agencies',
+      phone: '+91 98422 90112',
+      email: 'ganesh.pooja@example.in',
+      city: 'Madurai',
+      address: '19 Anna Nagar Main Rd, Madurai 625020',
+      role: 'sub_distributor',
+      verificationStatus: 'approved',
+      verifiedAt: '2026-11-18T11:30:00Z',
+      verifiedBy: 'Muruganandam S',
+      createdAt: '2026-11-18T10:45:00Z',
+    },
+    {
+      id: 'subdist-pending-1',
+      name: 'Prakash Rajendran',
+      businessName: 'Madurai Meenakshi Supermarket',
+      businessType: 'Supermarket',
+      gstNumber: '33ABCPM9021D1Z8',
+      tradeLicenseNo: 'TN-MDU-2026-7714',
+      parentDistributorId: 'dist-1',
+      parentDistributorName: 'Sri Murugan Agencies',
+      phone: '+91 97901 44512',
+      email: 'meenakshi.mart@example.in',
+      city: 'Madurai',
+      address: '72 Bypass Road, Ellis Nagar, Madurai 625016',
+      role: 'sub_distributor',
+      verificationStatus: 'pending',
+      createdAt: '2026-12-13T14:20:00Z',
     },
     {
       id: 'admin-1',
@@ -467,7 +578,7 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       paymentRef: 'NEFT-HDFC889210',
       paymentVerifiedAt: '2026-12-04T11:00:00Z',
       status: 'home_delivered',
-      timeline: buildTimeline('home_delivered', '2026-12-04T10:30:00Z'),
+      timeline: buildTimeline('home_delivered', '2026-12-04T10:30:00Z', 'distributor_office'),
       createdAt: '2026-12-04T10:30:00Z',
     },
     {
@@ -559,7 +670,7 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       paymentRef: 'RTGS-ICIC774129',
       paymentVerifiedAt: '2026-12-09T10:00:00Z',
       status: 'packed',
-      timeline: buildTimeline('packed', '2026-12-09T09:45:00Z'),
+      timeline: buildTimeline('packed', '2026-12-09T09:45:00Z', 'distributor_office'),
       createdAt: '2026-12-09T09:45:00Z',
     },
     {
@@ -599,13 +710,13 @@ export const INITIAL_STORE_STATE: AppStoreState = {
     {
       id: 'ord-105',
       orderNumber: 105,
-      channel: 'distributor_to_customer',
+      channel: 'subdistributor_to_customer',
       buyerRole: 'customer',
       buyerId: 'walkin-cust-1',
-      buyerName: 'Meenakshi Stores Retail Customer',
+      buyerName: 'Meenakshi Sundaram (Retail Customer)',
       buyerPhone: '+91 98422 90112',
       deliveryAddress: '19 Anna Nagar Main Rd, Madurai 625020',
-      sellerName: 'Sri Murugan Agencies',
+      sellerName: 'Sri Ganesh Pooja Stores',
       pricingTier: 'retail',
       items: [
         {
@@ -622,13 +733,13 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       totalAmount: 1200,
       totalCost: 780,
       trackingCode: 'KS-TRK-105',
-      courierPartner: 'Agency Local Van',
+      courierPartner: 'Shop Local Delivery',
       estimatedDelivery: 'Delivered',
       paymentMethod: 'UPI',
       paymentStatus: 'Paid',
       paymentRef: 'UPI-661209114',
       status: 'home_delivered',
-      timeline: buildTimeline('home_delivered', '2026-12-09T11:20:00Z'),
+      timeline: buildTimeline('home_delivered', '2026-12-09T11:20:00Z', 'home'),
       createdAt: '2026-12-09T11:20:00Z',
     },
     {
@@ -657,12 +768,12 @@ export const INITIAL_STORE_STATE: AppStoreState = {
       totalAmount: 3400,
       totalCost: 3100,
       trackingCode: 'KS-TRK-106',
-      courierPartner: 'Madurai Tempo Cargo',
+      courierPartner: 'Distributor Agency Van',
       estimatedDelivery: '2026-12-17',
       paymentMethod: 'Credit 15 Days',
       paymentStatus: 'Pending',
       status: 'out_for_delivery',
-      timeline: buildTimeline('out_for_delivery', '2026-12-10T07:30:00Z'),
+      timeline: buildTimeline('out_for_delivery', '2026-12-10T07:30:00Z', 'shop_office'),
       createdAt: '2026-12-10T07:30:00Z',
     },
   ],

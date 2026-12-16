@@ -9,6 +9,7 @@ import {
   INITIAL_STORE_STATE,
   ORDER_STAGES,
   buildTimeline,
+  getDeliveryKindForChannel,
 } from './src/data/seedData.ts';
 import type {
   AppStoreState,
@@ -84,12 +85,50 @@ function loadStore(): StoredAppState {
         }
         parsed.users = (parsed.users || [])
           .filter((u) => u.id !== 'cust-pending-1' || u.verificationStatus === 'approved')
-          .map((u) => ({
-            ...u,
-            verificationStatus: u.role === 'customer' ? 'approved' : u.verificationStatus || 'approved',
-            distributorDiscountPct:
-              u.role === 'distributor' ? (u.distributorDiscountPct ?? 5) : u.distributorDiscountPct,
-          }));
+          .map((u) => {
+            const defaultAddresses =
+              u.role === 'customer' && (!Array.isArray(u.addresses) || u.addresses.length === 0)
+                ? [
+                    {
+                      id: `addr-${u.id}-default`,
+                      label: 'Home',
+                      recipientName: u.name,
+                      phone: u.phone,
+                      addressLine: u.address || u.city || 'Tamil Nadu',
+                      city: u.city || 'Tamil Nadu',
+                      pincode: '',
+                      isDefault: true,
+                    },
+                  ]
+                : u.addresses;
+            return {
+              ...u,
+              addresses: defaultAddresses,
+              verificationStatus: u.role === 'customer' ? 'approved' : u.verificationStatus || 'approved',
+              distributorDiscountPct:
+                u.role === 'distributor' ? (u.distributorDiscountPct ?? 5) : u.distributorDiscountPct,
+            };
+          });
+        if (!parsed.users.some((u) => u.role === 'sub_distributor')) {
+          const seedSubs = INITIAL_STORE_STATE.users.filter((u) => u.role === 'sub_distributor');
+          parsed.users.push(...structuredClone(seedSubs));
+        }
+        parsed.orders = (parsed.orders || []).map((o) => {
+          const migratedChannel =
+            o.id === 'ord-105' && o.channel === 'distributor_to_customer'
+              ? 'subdistributor_to_customer'
+              : o.channel;
+          const migratedSeller =
+            o.id === 'ord-105' && o.sellerName === 'Sri Murugan Agencies'
+              ? 'Sri Ganesh Pooja Stores'
+              : o.sellerName;
+          return {
+            ...o,
+            channel: migratedChannel,
+            sellerName: migratedSeller,
+            timeline: buildTimeline(o.status, o.createdAt, getDeliveryKindForChannel(migratedChannel)),
+          };
+        });
         return parsed;
       }
     }
@@ -128,7 +167,7 @@ async function startServer() {
     res.json(sanitizeStore(store));
   });
 
-  // Register Customer (auto-approved) or Distributor (pending Super Admin verification unless created by Super Admin)
+  // Register Customer (auto-approved), Distributor (pending Super Admin), or Sub-Distributor (pending Parent Distributor)
   app.post('/api/users/register', (req, res) => {
     const {
       name,
@@ -140,21 +179,27 @@ async function startServer() {
       businessDocName,
       businessDocUrl,
       distributorDiscountPct,
+      parentDistributorId,
+      parentDistributorName,
       phone,
       email,
       city,
       address,
+      addresses,
       password,
       role,
       source,
-    } = req.body as Partial<UserAccount> & { password?: string; source?: 'self' | 'super_admin' };
+    } = req.body as Partial<UserAccount> & {
+      password?: string;
+      source?: 'self' | 'super_admin' | 'distributor';
+    };
 
-    if (!name || !phone || (role !== 'customer' && role !== 'distributor')) {
+    if (!name || !phone || (role !== 'customer' && role !== 'distributor' && role !== 'sub_distributor')) {
       res.status(400).json({ error: 'Name, phone, and valid role are required.' });
       return;
     }
 
-    if (source !== 'super_admin' && (!password || String(password).trim().length < 4)) {
+    if (source !== 'super_admin' && source !== 'distributor' && (!password || String(password).trim().length < 4)) {
       res.status(400).json({ error: 'Password of at least 4 characters is required.' });
       return;
     }
@@ -174,8 +219,33 @@ async function startServer() {
       return;
     }
 
-    const autoApprove = source === 'super_admin' || role === 'customer';
+    const parentDist =
+      role === 'sub_distributor' && parentDistributorId
+        ? store.users.find((u) => u.id === parentDistributorId && u.role === 'distributor')
+        : undefined;
+
+    const autoApprove = source === 'super_admin' || source === 'distributor' || role === 'customer';
     const nowIso = new Date().toISOString();
+    const cleanAddress = address ? String(address).trim() : city || 'Tamil Nadu';
+    const cleanCity = city ? String(city).trim() : 'Tamil Nadu';
+    const initialAddresses =
+      role === 'customer'
+        ? Array.isArray(addresses) && addresses.length > 0
+          ? addresses
+          : [
+              {
+                id: `addr-${Date.now()}`,
+                label: 'Home',
+                recipientName: String(name).trim(),
+                phone: cleanPhone,
+                addressLine: cleanAddress,
+                city: cleanCity,
+                pincode: '',
+                isDefault: true,
+              },
+            ]
+        : addresses;
+
     const newUser: StoredUserAccount = {
       id: `${role}-${Date.now()}`,
       name: String(name).trim(),
@@ -190,16 +260,25 @@ async function startServer() {
         role === 'distributor'
           ? Math.min(30, Math.max(0, Number(distributorDiscountPct) || 5))
           : undefined,
+      parentDistributorId:
+        role === 'sub_distributor' ? parentDist?.id || parentDistributorId || 'dist-1' : undefined,
+      parentDistributorName:
+        role === 'sub_distributor'
+          ? parentDist?.businessName || parentDist?.name || parentDistributorName || 'Sri Murugan Agencies'
+          : undefined,
       phone: cleanPhone,
       email: cleanEmail,
-      city: city ? String(city).trim() : 'Tamil Nadu',
-      address: address ? String(address).trim() : city || 'Tamil Nadu',
+      city: cleanCity,
+      address: cleanAddress,
+      addresses: initialAddresses,
       role,
       verificationStatus: autoApprove ? 'approved' : 'pending',
       verifiedAt: autoApprove ? nowIso : undefined,
       verifiedBy: autoApprove
         ? source === 'super_admin'
           ? 'Sundaramoorthy N'
+          : source === 'distributor'
+          ? parentDist?.name || 'Distributor Agency'
           : 'Self-Registered'
         : undefined,
       passwordHash: password && String(password).trim() ? hashPassword(String(password).trim()) : undefined,
@@ -211,12 +290,12 @@ async function startServer() {
     res.status(201).json(sanitizeUser(newUser));
   });
 
-  // Customer & Distributor Login (Enforces Super Admin verification + password check)
+  // Customer, Distributor & Sub-Distributor Login
   app.post('/api/users/login', (req, res) => {
     const { identifier, password, role, demoQuickLogin, userId } = req.body as {
       identifier?: string;
       password?: string;
-      role?: 'customer' | 'distributor';
+      role?: 'customer' | 'distributor' | 'sub_distributor';
       demoQuickLogin?: boolean;
       userId?: string;
     };
@@ -250,19 +329,26 @@ async function startServer() {
       }
     }
 
-    if (user.role === 'distributor' && user.verificationStatus === 'pending') {
+    if ((user.role === 'distributor' || user.role === 'sub_distributor') && user.verificationStatus === 'pending') {
       res.status(403).json({
         error: 'pending_verification',
-        message: 'Your distributor profile is pending Super Admin verification.',
+        message:
+          user.role === 'sub_distributor'
+            ? `Your Sub-Distributor shop profile is pending approval from ${user.parentDistributorName || 'your Distributor'}.`
+            : 'Your distributor profile is pending Super Admin verification.',
         user: sanitizeUser(user),
       });
       return;
     }
 
-    if (user.role === 'distributor' && user.verificationStatus === 'rejected') {
+    if ((user.role === 'distributor' || user.role === 'sub_distributor') && user.verificationStatus === 'rejected') {
       res.status(403).json({
         error: 'rejected',
-        message: user.rejectionReason || 'Your registration request was declined by Super Admin.',
+        message:
+          user.rejectionReason ||
+          (user.role === 'sub_distributor'
+            ? 'Your registration request was declined by the Parent Distributor.'
+            : 'Your registration request was declined by Super Admin.'),
         user: sanitizeUser(user),
       });
       return;
@@ -273,17 +359,18 @@ async function startServer() {
     res.json({ user: sanitizeUser(user), token });
   });
 
-  // Super Admin: Verify & Accept or Reject Distributor Registration
+  // Super Admin or Parent Distributor: Verify & Accept or Reject Partner Registration
   app.patch('/api/users/:id/verify', (req, res) => {
     const user = store.users.find((u) => u.id === req.params.id);
     if (!user) {
       res.status(404).json({ error: 'User not found.' });
       return;
     }
-    const { action, rejectionReason, distributorDiscountPct } = req.body as {
+    const { action, rejectionReason, distributorDiscountPct, verifiedBy } = req.body as {
       action: 'approve' | 'reject';
       rejectionReason?: string;
       distributorDiscountPct?: number;
+      verifiedBy?: string;
     };
     if (action !== 'approve' && action !== 'reject') {
       res.status(400).json({ error: 'Action must be approve or reject.' });
@@ -291,7 +378,7 @@ async function startServer() {
     }
     user.verificationStatus = action === 'approve' ? 'approved' : 'rejected';
     user.verifiedAt = new Date().toISOString();
-    user.verifiedBy = 'Sundaramoorthy N';
+    user.verifiedBy = verifiedBy?.trim() || (user.role === 'sub_distributor' ? user.parentDistributorName || 'Distributor' : 'Sundaramoorthy N');
     if (action === 'approve' && distributorDiscountPct !== undefined) {
       user.distributorDiscountPct = Math.min(30, Math.max(0, Number(distributorDiscountPct) || 0));
     }
@@ -300,7 +387,7 @@ async function startServer() {
     res.json(sanitizeUser(user));
   });
 
-  // Update Customer or Distributor Profile
+  // Update Customer, Distributor, or Sub-Distributor Profile + Saved Addresses
   app.patch('/api/users/:id', (req, res) => {
     const user = store.users.find((u) => u.id === req.params.id);
     if (!user) {
@@ -323,6 +410,14 @@ async function startServer() {
     if (body.email !== undefined) user.email = String(body.email).trim() || user.email;
     if (body.city !== undefined) user.city = String(body.city).trim() || user.city;
     if (body.address !== undefined) user.address = String(body.address).trim() || user.address;
+    if (Array.isArray(body.addresses)) {
+      user.addresses = body.addresses;
+      const defaultAddr = body.addresses.find((a) => a.isDefault) || body.addresses[0];
+      if (defaultAddr) {
+        user.address = [defaultAddr.addressLine, defaultAddr.city, defaultAddr.pincode].filter(Boolean).join(', ');
+        if (defaultAddr.city) user.city = defaultAddr.city;
+      }
+    }
     saveStore(store);
     res.json(sanitizeUser(user));
   });
@@ -546,7 +641,9 @@ async function startServer() {
         if (!prod || entry.qty <= 0) return null;
         const unitPrice = pricingTier === 'wholesale' ? prod.wholesalePrice : prod.retailPrice;
         const unitCost =
-          channel === 'distributor_to_customer' || channel === 'distributor_to_subdistributor'
+          channel === 'distributor_to_customer' ||
+          channel === 'distributor_to_subdistributor' ||
+          channel === 'subdistributor_to_customer'
             ? prod.wholesalePrice
             : prod.manufacturingCost;
         if (channel === 'manufacturer_to_customer' || channel === 'manufacturer_to_distributor') {
@@ -578,11 +675,20 @@ async function startServer() {
     store.nextOrderNumber += 1;
     const nowIso = new Date().toISOString();
     const isPaidImmediate = paymentMethod !== 'Cash on Delivery' && paymentMethod !== 'Credit 15 Days';
+    const orderChannel = channel || 'manufacturer_to_customer';
+    const courierForChannel =
+      orderChannel === 'manufacturer_to_distributor'
+        ? 'Kaveri Cargo Logistics'
+        : orderChannel === 'distributor_to_subdistributor'
+        ? 'Distributor Agency Van'
+        : orderChannel === 'subdistributor_to_customer'
+        ? 'Shop Local Delivery'
+        : 'ST Courier Express';
 
     const newOrder: Order = {
       id: `ord-${orderNumber}`,
       orderNumber,
-      channel: channel || 'manufacturer_to_customer',
+      channel: orderChannel,
       buyerRole: buyerRole || 'customer',
       buyerId: buyerId || `guest-${Date.now()}`,
       buyerName: buyerName.trim(),
@@ -596,15 +702,14 @@ async function startServer() {
       discountAmount: safeDiscount > 0 ? safeDiscount : undefined,
       couponCode: couponCode?.trim() || undefined,
       trackingCode: `KS-TRK-${orderNumber}`,
-      courierPartner:
-        channel === 'manufacturer_to_distributor' ? 'Kaveri Cargo Logistics' : 'ST Courier Express',
+      courierPartner: courierForChannel,
       estimatedDelivery: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
       paymentMethod: paymentMethod || 'UPI',
       paymentStatus: isPaidImmediate ? 'Paid' : 'Pending',
       paymentRef: paymentRef?.trim() || (isPaidImmediate ? `TXN-${orderNumber}${Date.now().toString().slice(-4)}` : undefined),
       paymentVerifiedAt: isPaidImmediate ? nowIso : undefined,
       status: 'order_placed',
-      timeline: buildTimeline('order_placed', nowIso),
+      timeline: buildTimeline('order_placed', nowIso, getDeliveryKindForChannel(orderChannel)),
       createdAt: nowIso,
     };
 
@@ -613,7 +718,7 @@ async function startServer() {
     res.status(201).json(newOrder);
   });
 
-  // Manufacturer: Update Order Stage (#100 -> Home Delivery)
+  // Update Order Stage (#100 -> Delivered to Home / Distributor Office / Shop)
   app.patch('/api/orders/:orderNumber/stage', (req, res) => {
     const orderNo = Number(req.params.orderNumber);
     const { status, courierPartner, estimatedDelivery } = req.body as {
@@ -644,7 +749,7 @@ async function startServer() {
         order.paymentVerifiedAt = new Date().toISOString();
       }
     }
-    order.timeline = buildTimeline(status, order.createdAt);
+    order.timeline = buildTimeline(status, order.createdAt, getDeliveryKindForChannel(order.channel));
     saveStore(store);
     res.json(order);
   });
@@ -775,6 +880,10 @@ async function startServer() {
     store.productionBatches.unshift(newBatch);
     saveStore(store);
     res.status(201).json({ batch: newBatch, product: prod });
+  });
+
+  app.use('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
   });
 
   // Serve Vite or built static assets

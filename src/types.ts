@@ -1,4 +1,4 @@
-export type PortalRole = 'customer' | 'distributor' | 'super_admin';
+export type PortalRole = 'customer' | 'distributor' | 'sub_distributor' | 'super_admin';
 export type ViewMode = 'web' | 'mobile';
 export type Language = 'ta' | 'en';
 
@@ -12,8 +12,20 @@ export type OrderStage =
 export type OrderChannel =
   | 'manufacturer_to_customer'
   | 'manufacturer_to_distributor'
-  | 'distributor_to_customer'
-  | 'distributor_to_subdistributor';
+  | 'distributor_to_subdistributor'
+  | 'subdistributor_to_customer'
+  | 'distributor_to_customer';
+
+export interface SavedAddress {
+  id: string;
+  label: string;
+  recipientName: string;
+  phone: string;
+  addressLine: string;
+  city: string;
+  pincode: string;
+  isDefault: boolean;
+}
 
 export interface CategoryItem {
   id: string;
@@ -72,10 +84,13 @@ export interface UserAccount {
   businessDocName?: string;
   businessDocUrl?: string;
   distributorDiscountPct?: number;
+  parentDistributorId?: string;
+  parentDistributorName?: string;
   phone: string;
   email: string;
   city: string;
   address: string;
+  addresses?: SavedAddress[];
   role: PortalRole;
   verificationStatus: VerificationStatus;
   verifiedAt?: string;

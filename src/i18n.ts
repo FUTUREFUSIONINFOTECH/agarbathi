@@ -6,6 +6,7 @@ export const COPY: Record<
     brand: string;
     customerPortal: string;
     distributorPortal: string;
+    subDistributorPortal: string;
     adminPortal: string;
     webView: string;
     mobileAppView: string;
@@ -53,6 +54,13 @@ export const COPY: Record<
     distInventoryTab: string;
     distOrdersTab: string;
     distPaymentsTab: string;
+    distSubDistributorsTab: string;
+    savedAddresses: string;
+    addAddress: string;
+    officeDelivery: string;
+    shopDelivery: string;
+    sellToSubDistributor: string;
+    sellToRetailCustomer: string;
     purchaseReportTitle: string;
     salesReportTitle: string;
     distributorSalesLabel: string;
@@ -69,6 +77,7 @@ export const COPY: Record<
     brand: 'Pooja Products Manufactures',
     customerPortal: 'கஸ்டமர் போர்டல்',
     distributorPortal: 'டிஸ்ட்ரிபியூட்டர் போர்டல்',
+    subDistributorPortal: 'சப்-டிஸ்ட்ரிபியூட்டர் & கடைகள்',
     adminPortal: 'சூப்பர் அட்மின் & மேனுபேக்சரர்',
     webView: 'வெப்சைட் (மானிட்டர்)',
     mobileAppView: 'மொபைல் ஆப்',
@@ -117,6 +126,13 @@ export const COPY: Record<
     distInventoryTab: 'கையிருப்பு & கடன்',
     distOrdersTab: 'ஆர்டர் & டிராக்கிங்',
     distPaymentsTab: 'பேமெண்ட் & ரசீது',
+    distSubDistributorsTab: 'சப்-டிஸ்ட்ரிபியூட்டர்கள் & கடைகள்',
+    savedAddresses: 'சேமித்த முகவரிகள்',
+    addAddress: 'புதிய முகவரி சேர்',
+    officeDelivery: 'டிஸ்ட்ரிபியூட்டர் ஆபிஸ் டெலிவரி',
+    shopDelivery: 'கடை / ஆபிஸ் டெலிவரி',
+    sellToSubDistributor: 'சப்-டிஸ்ட்ரிபியூட்டர் / கடைக்கு ஹோல்சேல் விற்பனை',
+    sellToRetailCustomer: 'ரீடெய்ல் கஸ்டமருக்கு விற்பனை (MRP)',
     purchaseReportTitle: 'மேனுபேக்சரர் ரா மெட்டீரியல்ஸ் பர்சேஸ் ரிப்போர்ட்',
     salesReportTitle: 'மேனுபேக்சரர் சேல்ஸ் ரிப்போர்ட் (டிஸ்ட்ரிபியூட்டர் vs கஸ்டமர்)',
     distributorSalesLabel: 'டிஸ்ட்ரிபியூட்டர் விற்பனை (ஹோல்சேல்)',
@@ -132,6 +148,7 @@ export const COPY: Record<
     brand: 'Pooja Products Manufactures',
     customerPortal: 'Customer Portal',
     distributorPortal: 'Distributor Portal',
+    subDistributorPortal: 'Sub-Distributor & Shops',
     adminPortal: 'Super Admin & Manufacturer',
     webView: 'Website (Monitor)',
     mobileAppView: 'Mobile App',
@@ -180,6 +197,13 @@ export const COPY: Record<
     distInventoryTab: 'Stock & Credit',
     distOrdersTab: 'Orders & Tracking',
     distPaymentsTab: 'Payments & Invoices',
+    distSubDistributorsTab: 'Sub-Distributors & Shops',
+    savedAddresses: 'Saved Delivery Addresses',
+    addAddress: 'Add New Address',
+    officeDelivery: 'Delivered to Distributor Office',
+    shopDelivery: 'Delivered to Shop / Office',
+    sellToSubDistributor: 'Sell to Sub-Distributor / Shop (Wholesale)',
+    sellToRetailCustomer: 'Sell to Retail Customer (MRP)',
     purchaseReportTitle: 'Manufacturer Raw Material Purchase Report',
     salesReportTitle: 'Manufacturer Sales Report (Distributor vs Customer)',
     distributorSalesLabel: 'Distributor Sales (Wholesale)',

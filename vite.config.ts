@@ -7,14 +7,14 @@ import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
   return {
-    base: '/',
+    base: './',
 
     plugins: [
       react(),
       tailwindcss(),
 
       {
-        name: 'copy-unbundled-src-assets',
+        name: 'copy-unbundled-src-assets-and-spa-404',
         apply: 'build',
         closeBundle(error?: Error): void {
           if (error) {
@@ -30,6 +30,12 @@ export default defineConfig(() => {
               recursive: true,
               force: true,
             });
+          }
+
+          const indexHtml = path.join(distDir, 'index.html');
+          const fallback404 = path.join(distDir, '404.html');
+          if (fs.existsSync(indexHtml)) {
+            fs.copyFileSync(indexHtml, fallback404);
           }
         },
       },
